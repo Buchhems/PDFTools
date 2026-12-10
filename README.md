@@ -1,6 +1,7 @@
 # 🛠️ PDF-Tools
 
 Ein kleines Windows-Programm, das **Word-Dokumente in PDF umwandelt** und **bestehende PDF nachbearbeitet**: Metadaten entfernen, in PDF/A umwandeln (Blista) und mit einem Wasserzeichen versehen. Viele Dateien auf einmal, mit wenigen Klicks.
+
 <img width="420" height="629" alt="Screenshot 2026-12-10 142421" src="https://github.com/user-attachments/assets/0c8e953b-99b6-400a-a5f0-e8358b5eccee" />
 
 ---
@@ -106,4 +107,4 @@ Einstellungen liegen unter `%APPDATA%\PDF-Tools\settings.json`.
 
 ---
 
-Erstellt von Sebastian Buch · Lizenz: GNU GPL v3 · Icon by Some icon firm ([icon-icons.com](https://icon-icons.com/de/pack/Online-Learning/3480))
+Lizenz: GNU GPL v3 · Icon by Some icon firm ([icon-icons.com](https://icon-icons.com/de/pack/Online-Learning/3480))
