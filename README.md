@@ -1,123 +1,108 @@
-# 🛠️ PDF-Tools – PDF aus Word erzeugen & PDF nachbearbeiten
+# 🛠️ PDF-Tools
 
-**PDF-Tools** ist ein Windows-Tool zur automatisierten Erstellung von PDF-Dateien aus Word-Dokumenten (.docx) sowie zur Nachbearbeitung bestehender PDF: Metadaten entfernen, in PDF/A umwandeln (Blista) und Wasserzeichen setzen.
-
-<img width="420" height="518" alt="grafik" src="https://github.com/user-attachments/assets/15a86204-c236-46f2-8f96-6c7020267e46" />
-
-Icon by Some icon firm (https://icon-icons.com/de/pack/Online-Learning/3480)
+Ein kleines Windows-Programm, das **Word-Dokumente in PDF umwandelt** und **bestehende PDF nachbearbeitet**: Metadaten entfernen, in PDF/A umwandeln (Blista) und mit einem Wasserzeichen versehen. Viele Dateien auf einmal, mit wenigen Klicks.
 
 ---
 
-## 🚀 Funktionen
+## ⬇️ Download und Start
+
+1. Unter **[Releases](https://github.com/Buchhems/PDFTools/releases/latest)** die Datei **`PDF-Tools.exe`** herunterladen.
+2. Doppelklick, fertig. Eine Installation ist nicht nötig.
+
+**Windows warnt beim ersten Start?** Die EXE ist nicht digital signiert, deshalb zeigt Windows SmartScreen eventuell „Der Computer wurde durch Windows geschützt“. Auf **„Weitere Informationen“ → „Trotzdem ausführen“** klicken. Das ist nur beim ersten Mal nötig.
+
+**Das wird gebraucht:**
+- Windows mit installiertem **Microsoft Word** (Desktop-Version), um PDF aus Word zu erzeugen
+- **[Ghostscript](https://ghostscript.com/releases/)** nur für den Blista-Modus (PDF/A). Alle anderen Funktionen laufen ohne.
+
+Unter **Hilfe → Über PDF-Tools** zeigt ein Systemstatus, ob Word und Ghostscript gefunden wurden.
+
+---
+
+## ✨ Was kann das Programm?
 
 **PDF aus Word erzeugen**
-- 📄 Word läuft unsichtbar im Hintergrund und exportiert vorlagengetreu als getaggtes PDF/A mit Lesezeichen aus den Überschriften
-- 🗑️ Optional: Kommentare löschen, Änderungen annehmen und Nachverfolgung beenden. Ist das aus, fragt das Tool bei Dokumenten mit Kommentaren nach (bereinigen, trotzdem exportieren oder überspringen)
-- 👤 Autor im PDF aus Word übernehmen, entfernen oder festlegen. Der Titel bleibt erhalten, weil Screenreader ihn brauchen
-- 🔒 Das Word-Dokument selbst wird nie verändert
+- Erzeugt vorlagengetreue PDF direkt mit Word, barrierearm (mit Tags), im Archivformat PDF/A und mit Lesezeichen aus den Überschriften.
+- Entfernt auf Wunsch vorher Kommentare und nimmt nachverfolgte Änderungen an. Ist das ausgeschaltet und ein Dokument enthält Kommentare, fragt das Programm nach, damit nichts versehentlich im PDF landet.
+- Legt fest, welcher Autor im PDF steht: aus Word übernehmen, entfernen oder einen festen Namen eintragen.
+- Das Word-Dokument selbst bleibt unverändert.
 
 **PDF bearbeiten**
-- 🧹 *Metadaten entfernen:* Autor, Software, Datumsangaben und XMP-Metadaten. Lesezeichen, Links, Formulare und Tags bleiben erhalten
-- ♿ *Blista (PDF/A-1b):* Umwandlung mit Ghostscript, das Ergebnis wird geprüft
-- 💧 *Wasserzeichen* mit frei wählbarem Text (Standard: „PRÜFLESUNG HMKB“), auch beim Word-Export. Hellgrau, diagonal hinter dem Inhalt, PDF/A-tauglich und für Screenreader unsichtbar
-
-**Allgemein**
-- 🖱️ Dateien und Ordner per Drag & Drop, über „Senden an“ im Explorer oder durch Ziehen auf die EXE
-- 📁 Speichern im Ordner der Originaldatei, in einem Unterordner oder in einem anderen Ordner
-- 🏷️ Namenszusatz mit Datum, Standard `_{Datum}_anHMKB` → `Bericht_261214_anHMKB.pdf`
-- 🛡️ Alle Dateien werden über eine temporäre Datei geschrieben: Originale bleiben bei Fehlern unverändert
-- 📋 Status pro Datei und übersichtliches Protokoll zum Kopieren oder Speichern
+- **Metadaten entfernen:** löscht Autor, verwendete Software, Datumsangaben und weitere versteckte Angaben. Lesezeichen, Links und Barrierefreiheit bleiben erhalten.
+- **Blista (PDF/A-1b):** wandelt PDF in das Archivformat PDF/A um. Das Ergebnis wird geprüft; klappt die Umwandlung nicht, bleibt das Original unverändert.
+- **Wasserzeichen:** setzt einen frei wählbaren Text hellgrau und schräg hinter den Seiteninhalt, z. B. „PRÜFLESUNG HMKB“. Funktioniert auch beim Erzeugen aus Word.
 
 ---
 
-## 🖥️ Benutzeroberfläche
+## 🧑‍🏫 So geht's
 
-| Element                    | Beschreibung                                                                 |
-|----------------------------|------------------------------------------------------------------------------|
-| **Dateien**                | Liste aller hinzugefügten Word- und PDF-Dateien mit Status; Rechtsklick für weitere Aktionen |
-| **PDF aus Word erzeugen**  | Reiter für den Word-Export: Kommentare bereinigen, Autor im PDF             |
-| **PDF bearbeiten**         | Reiter für PDF: Metadaten entfernen, Blista (PDF/A-1b) oder nur Wasserzeichen |
-| **Ausgabe**                | Wasserzeichen, Speicherort und Namenszusatz (mit Vorschau)                  |
-| **Start-Button**           | Verarbeitet die Dateien, die zum gewählten Reiter passen; während des Laufs „Abbrechen“ |
+1. **Dateien hinzufügen:** Word- oder PDF-Dateien, auch ganze Ordner, ins Fenster ziehen. Alternativ in die leere Liste klicken oder **„Dateien …“** bzw. **„Ordner …“** verwenden.
+2. **Reiter wählen:** **„PDF aus Word erzeugen“** oder **„PDF bearbeiten“**. Verarbeitet werden nur die Dateien, die zum Reiter passen; die anderen erscheinen grau.
+3. **Ausgabe prüfen:** Wasserzeichen, Speicherort und Namenszusatz. Die Vorschau zeigt, wie die neue Datei heißen wird.
+4. **Start-Button klicken.** Der Status steht bei jeder Datei in der Liste, am Ende erscheint ein Protokoll.
 
-Tastenkürzel: Strg+O Dateien, Strg+Umschalt+O Ordner, Strg+Enter Start, Entf entfernen, F1 Info.
+**Noch schneller:** Unter **Extras → Im Explorer unter „Senden an“ anzeigen** einen Eintrag einrichten. Danach im Explorer Dateien markieren, Rechtsklick → **Senden an → PDF-Tools**. Unter Windows 11 steht „Senden an“ unter „Weitere Optionen anzeigen“. Dateien lassen sich auch direkt auf die `PDF-Tools.exe` ziehen.
+
+### Einstellungen unter „Ausgabe“
+
+| Einstellung       | Möglichkeiten                                                                 |
+|-------------------|-------------------------------------------------------------------------------|
+| **Wasserzeichen** | aus (Standard) oder frei wählbarer Text                                       |
+| **Speichern**     | im Ordner der Originaldatei (Standard), in einem Unterordner (z. B. `PDF`) oder in einem anderen Ordner |
+| **Namenszusatz**  | wird an den Dateinamen angehängt. Standard: `_{Datum}_anHMKB` → `Bericht_261214_anHMKB.pdf`. `{Datum}` wird durch das heutige Datum (JJMMTT) ersetzt. Leer = gleicher Name |
+
+Alle Einstellungen werden beim Beenden gespeichert und beim nächsten Start wiederhergestellt.
+
+### Praktische Kleinigkeiten
+
+- **Doppelklick** auf eine Datei zeigt Ziel, Status und gegebenenfalls die Fehlermeldung.
+- **Rechtsklick** auf eine Datei: Original, Ergebnis oder Ordner öffnen, Datei aus der Liste entfernen, erfolgreiche Dateien entfernen.
+- **Tastenkürzel:** Strg+O Dateien, Strg+Umschalt+O Ordner, Strg+Enter Start, Entf entfernen, F1 Info.
+- Das **Protokoll** lässt sich kopieren oder als Textdatei speichern.
 
 ---
 
-## 📦 Voraussetzungen
+## ⚠️ Gut zu wissen
 
-- Windows-PC mit installiertem **Microsoft Word** (für den Word-Export)
-- [Ghostscript](https://ghostscript.com/releases/) (nur für den Blista-Modus; wird im `PATH` und unter `C:\Program Files\gs\` gesucht)
-- Python 3.9+ mit den Modulen aus `requirements.txt`:
-  - `comtypes`, `psutil`, `pypdf`, `fonttools` (Wasserzeichen), `pillow` (Logo)
-  - optional `tkinterdnd2` (Reserve für Drag & Drop)
+- ❗ **Word muss beim Erzeugen geschlossen sein.** Ist Word geöffnet, fragt das Programm nach. Word wird nur beendet, wenn Sie das ausdrücklich bestätigen; ungespeicherte Dokumente vorher sichern.
+- 🛡️ **Originale sind sicher:** Jede Datei wird erst vollständig erzeugt und ersetzt dann gegebenenfalls das Ziel. Bei einem Fehler bleibt alles, wie es war.
+- 📝 **Überschreiben:** Im Reiter „PDF bearbeiten“ wird das Original nur ersetzt, wenn der Namenszusatz leer ist und im Ordner der Originaldatei gespeichert wird. Vor dem Überschreiben vorhandener Dateien fragt das Programm nach.
+- ♿ **Barrierefreiheit:** Für Word-Dokumente ist „PDF aus Word erzeugen“ besser als der Blista-Modus, denn Word erzeugt bereits PDF/A mit Tags. Die Umwandlung mit Ghostscript entfernt die Tags in der Regel; das Programm weist dann darauf hin. Prüfen lässt sich PDF/A z. B. mit [veraPDF](https://verapdf.org/).
+- 🗂️ **Ordner mit Unterordnern:** Der eingestellte Zielunterordner und bereits erzeugte Dateien (mit Namenszusatz) werden ausgelassen, damit nichts doppelt verarbeitet wird.
+- 🔐 Passwortgeschützte PDF werden nicht verändert.
+- Benutzung auf eigene Gefahr. Keine Haftung für Datenverlust oder fehlerhafte Konvertierungen.
+
+---
+
+## 👩‍💻 Für Entwickler
+
+**Aus dem Quellcode starten** (Python 3.9 oder neuer):
 
 ```bash
 pip install -r requirements.txt
 python PDFTools.py
 ```
 
-## 📁 Dateistruktur
+Benötigt werden `comtypes`, `psutil`, `pypdf` und `fonttools` (für das Wasserzeichen). Optional: `pillow` (verkleinert ein breiteres Logo sauber) und `tkinterdnd2` (Reserve, falls Drag & Drop über Windows nicht eingerichtet werden kann).
 
-| Datei                              | Zweck                                                    |
-|------------------------------------|----------------------------------------------------------|
-| `PDFTools.py`                      | Oberfläche (Tkinter)                                     |
-| `pdftools_core.py`                 | Verarbeitung: Word-Export, Metadaten, PDF/A, Wasserzeichen |
-| `PDF-Tools.spec`                   | Build-Konfiguration für PyInstaller                      |
-| `.github/workflows/build-exe.yml`  | Automatischer EXE-Bau auf GitHub                         |
-| `PDFTools.ico`                     | Fenster-Icon                                             |
-| `hla.png`                          | Logo im Kopf des Fensters                                |
+**EXE bauen:**
+- *Automatisch:* Bei jedem Push auf `main` baut GitHub Actions die EXE (*Actions → Lauf → Artifacts*). Ein Tag wie `v3.3` erzeugt zusätzlich ein Release mit der EXE:
+  ```bash
+  git tag v3.3
+  git push origin v3.3
+  ```
+- *Lokal:* `pip install pyinstaller` und `pyinstaller PDF-Tools.spec`. Die EXE liegt danach unter `dist\PDF-Tools.exe`.
 
----
+| Datei                              | Zweck                                                        |
+|------------------------------------|--------------------------------------------------------------|
+| `PDFTools.py`                      | Oberfläche (Tkinter)                                         |
+| `pdftools_core.py`                 | Verarbeitung: Word-Export, Metadaten, PDF/A, Wasserzeichen   |
+| `PDF-Tools.spec`                   | Build-Konfiguration für PyInstaller                          |
+| `.github/workflows/build-exe.yml`  | Automatischer EXE-Bau auf GitHub                             |
+| `PDFTools.ico`, `hla.png`          | Icon und Logo                                                |
 
-## 🧑‍🏫 Anleitung
-
-### 📄 PDF aus Word erzeugen
-
-1. Word-Dateien ins Fenster ziehen oder über **„Dateien …“** hinzufügen.
-2. Reiter **„PDF aus Word erzeugen“** wählen.
-3. Optional: Kommentare bereinigen, Autor festlegen, Wasserzeichen einschalten.
-4. Speicherort und Namenszusatz unter **„Ausgabe“** prüfen.
-5. Auf den Start-Button klicken. Ist Word geöffnet, fragt das Tool nach.
-
-### 🧹 PDF bearbeiten
-
-1. PDF-Dateien hinzufügen und den Reiter **„PDF bearbeiten“** wählen.
-2. Bearbeitung wählen: *Metadaten entfernen*, *Blista (PDF/A-1b)* oder *Keine (nur Wasserzeichen)*.
-3. Starten. Mit leerem Namenszusatz und Speicherort „Im Ordner der Originaldatei“ wird das Original ersetzt.
-
-### 📎 „Senden an“ einrichten
-
-Unter **Extras → Im Explorer unter „Senden an“ anzeigen**. Danach: Dateien markieren, Rechtsklick → *Senden an → PDF-Tools*. Unter Windows 11 steht „Senden an“ unter „Weitere Optionen anzeigen“.
+Einstellungen liegen unter `%APPDATA%\PDF-Tools\settings.json`.
 
 ---
 
-## ⚠️ Hinweise
-
-- ❗ Bei der PDF-Erzeugung dürfen keine anderen Word-Instanzen aktiv sein. Word wird nur nach ausdrücklicher Bestätigung beendet.
-- ♿ Für Word-Dokumente ist der direkte Word-Export besser als der Blista-Modus: Er erzeugt bereits PDF/A mit Tags. Ghostscript verwirft die Tag-Struktur in der Regel; das Tool meldet es dann. Zur Kontrolle eignet sich [veraPDF](https://verapdf.org/).
-- 🔐 Verschlüsselte PDF werden nicht verändert.
-- 🗂️ Beim Durchsuchen von Ordnern werden der Zielunterordner und bereits erzeugte Dateien (mit Namenszusatz) ausgelassen.
-- ⚙️ Einstellungen und Fenstergröße werden unter `%APPDATA%\PDF-Tools\settings.json` gespeichert.
-- Benutzung auf eigene Gefahr.
-- Keine Haftung für Datenverlust oder fehlerhafte Konvertierungen.
-
----
-
-## 🧪 Kompilierung mit PyInstaller
-
-**Automatisch über GitHub:** Bei jedem Push auf `main` baut GitHub Actions die EXE (Download unter *Actions → Lauf → Artifacts*). Ein Tag wie `v3.3` erzeugt zusätzlich ein Release mit der EXE:
-
-```bash
-git tag v3.3
-git push origin v3.3
-```
-
-**Lokal:**
-
-```bash
-pip install -r requirements.txt pyinstaller
-pyinstaller PDF-Tools.spec
-```
-
-Die EXE liegt danach unter `dist\PDF-Tools.exe`.
+Erstellt von Sebastian Buch · Lizenz: GNU GPL v3 · Icon by Some icon firm ([icon-icons.com](https://icon-icons.com/de/pack/Online-Learning/3480))
