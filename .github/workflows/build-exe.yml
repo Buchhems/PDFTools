@@ -1,0 +1,47 @@
+# Baut die Windows-EXE bei jedem Push auf main und bei Versions-Tags.
+# - Jeder Lauf: EXE als Download unter Actions → Lauf → "Artifacts" (90 Tage)
+# - Tag "v..." (z. B. v3.2): zusätzlich ein Release mit der EXE unter "Releases"
+# - Manuell starten: Actions → "EXE bauen" → "Run workflow"
+name: EXE bauen
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # nötig, um Releases anzulegen
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Abhängigkeiten installieren
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Syntax prüfen
+        run: python -m py_compile PDFTools.py pdftools_core.py
+
+      - name: EXE bauen
+        run: pyinstaller PDF-Tools.spec --noconfirm
+
+      - name: EXE als Download bereitstellen
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF-Tools-${{ github.ref_name }}-${{ github.run_number }}
+          path: dist/PDF-Tools.exe
+
+      - name: Release anlegen (nur bei Tags v...)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PDF-Tools.exe
+          generate_release_notes: true

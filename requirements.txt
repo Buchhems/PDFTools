@@ -1,3 +1,7 @@
-comtypes==1.4.12
-psutil==7.1.0
-pypdf==6.0.0
+comtypes>=1.4
+psutil>=5.9
+pypdf>=5.0
+fonttools>=4.0
+pillow>=9.0
+# optional, nur Reserve für Drag & Drop
+tkinterdnd2>=0.4

@@ -1,451 +1,1244 @@
+"""PDF-Tools: Oberfläche.
+
+Dateien kommen per Drag & Drop, über die Buttons, als Startparameter
+(Ziehen auf die EXE) oder über „Senden an“ im Explorer in die Liste.
+Die Verarbeitung selbst steckt in pdftools_core.py.
+"""
 import os
+import queue
+import re
 import sys
-import psutil
-from tkinter import (N, W, E, BooleanVar, Button, Canvas, Checkbutton, Label, PhotoImage, Tk, Toplevel, StringVar, OptionMenu, Frame, messagebox, filedialog, Menu)
-from pypdf import PdfReader, PdfWriter
 import threading
-import comtypes.client
-import subprocess
-import shutil
+from datetime import datetime
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import pdftools_core as core
+from pdftools_core import (APP_NAME, VERSION, MODE_BLISTA, MODE_NONE, OUT_FIXED, OUT_SAME,
+                           OUT_SUB, PROPS_SET, ST_ERROR, ST_NOTE, ST_OK, ST_RUN, ST_SKIP,
+                           ST_WAIT, ToolError)
+
+try:  # nur Reserve, falls die Windows-eigene Ablage nicht eingerichtet werden kann
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+except ImportError:
+    TkinterDnD = None
+
+try:  # zum sauberen Skalieren des Logos
+    from PIL import Image, ImageTk
+except ImportError:
+    Image = None
+
+
+FONT = ("Segoe UI", 10)
+FONT_SMALL = ("Segoe UI", 9)
+FONT_BUTTON = ("Segoe UI", 12, "bold")
+FONT_TAB = ("Segoe UI", 11, "bold")
+COLOR_START = "#2563EB"
+COLOR_CANCEL = "#B91C1C"
+COLOR_TAB_ACTIVE = "#1E40AF"
+COLOR_TAB_INACTIVE = "#E5E7EB"
+TAB_WORD, TAB_PDF = 0, 1
+KIND_LABEL = {"word": "Word", "pdf": "PDF"}
+STATUS_LABEL = {ST_WAIT: "wartet", ST_RUN: "läuft …", ST_OK: "✓ fertig", ST_NOTE: "✓ mit Hinweis",
+                ST_ERROR: "✗ Fehler", ST_SKIP: "– übersprungen"}
+STATUS_ICON = {ST_OK: "✓", ST_NOTE: "⚠", ST_ERROR: "✗", ST_SKIP: "–"}
+STATUS_COLOR = {ST_OK: "#15803D", ST_NOTE: "#B45309", ST_ERROR: "#B91C1C", ST_SKIP: "#6B7280"}
+
+
+# --------------------------------------------------------------------------
+# Drag & Drop aus dem Explorer
+# --------------------------------------------------------------------------
+
+def enable_native_file_drop(widget, on_files):
+    """Nimmt Dateien aus dem Explorer per WM_DROPFILES an (Windows, ohne Zusatzpaket).
+
+    Anders als OLE-Drag & Drop (tkinterdnd2) lässt sich WM_DROPFILES auch dann
+    freigeben, wenn das Tool als Administrator läuft und der Explorer nicht.
+    `on_files` wird mit einer Liste von Pfaden aufgerufen, direkt aus der
+    Fensterprozedur: dort nur Daten ablegen, keine Tk-Aufrufe.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    shell32 = ctypes.WinDLL("shell32")
+    WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA = 0x0233, 0x004A, 0x0049
+    GWLP_WNDPROC = -4
+    LRESULT = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+    set_proc = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+    set_proc.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    set_proc.restype = ctypes.c_void_p
+    user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT,
+                                       wintypes.WPARAM, wintypes.LPARAM]
+    user32.CallWindowProcW.restype = LRESULT
+    shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+    shell32.DragQueryFileW.restype = wintypes.UINT
+    shell32.DragFinish.argtypes = [ctypes.c_void_p]
+    shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+
+    widget.update_idletasks()
+    hwnd = widget.winfo_id()
+
+    # Als Administrator blockiert Windows diese Nachrichten vom Explorer: ausdrücklich freigeben
+    change_filter = getattr(user32, "ChangeWindowMessageFilterEx", None)
+    if change_filter is not None:
+        change_filter.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.DWORD, ctypes.c_void_p]
+        for message in (WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA):
+            change_filter(hwnd, message, 1, None)  # 1 = MSGFLT_ALLOW
+
+    state = {"old": None}
+
+    def window_proc(h, message, wparam, lparam):
+        if message == WM_DROPFILES:
+            try:
+                count = shell32.DragQueryFileW(wparam, 0xFFFFFFFF, None, 0)
+                paths = []
+                for index in range(count):
+                    length = shell32.DragQueryFileW(wparam, index, None, 0)
+                    buffer = ctypes.create_unicode_buffer(length + 1)
+                    shell32.DragQueryFileW(wparam, index, buffer, length + 1)
+                    paths.append(buffer.value)
+                on_files(paths)
+            finally:
+                shell32.DragFinish(wparam)
+            return 0
+        return user32.CallWindowProcW(state["old"], h, message, wparam, lparam)
+
+    callback = WNDPROC(window_proc)
+    state["old"] = set_proc(hwnd, GWLP_WNDPROC, ctypes.cast(callback, ctypes.c_void_p))
+    if not state["old"]:
+        raise OSError(f"Fensterprozedur konnte nicht ersetzt werden (Fehler {ctypes.get_last_error()}).")
+    shell32.DragAcceptFiles(hwnd, True)
+    widget._native_drop_callback = callback  # Referenz halten, sonst räumt Python sie weg
+
+
+# --------------------------------------------------------------------------
+# Dialoge
+# --------------------------------------------------------------------------
+
+def _place_near(win, parent):
+    win.update_idletasks()
+    win.geometry(f"+{parent.winfo_rootx() + 40}+{parent.winfo_rooty() + 80}")
+
+
+def ask_choice(parent, title, text, choices, checkbox=None):
+    """Dialog mit frei beschrifteten Buttons. Gibt (Schlüssel oder None, Checkbox-Wert) zurück."""
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.transient(parent)
+    win.resizable(False, False)
+    tk.Label(win, text=text, justify="left", wraplength=460, font=FONT, padx=16, pady=14).pack(anchor="w")
+    remember = tk.BooleanVar(value=False)
+    if checkbox:
+        tk.Checkbutton(win, text=checkbox, variable=remember, font=FONT).pack(anchor="w", padx=12)
+    buttons = tk.Frame(win)
+    buttons.pack(pady=12, padx=16)
+    answer = {"value": None}
+
+    def choose(key):
+        answer["value"] = key
+        win.destroy()
+
+    for key, label in choices:
+        tk.Button(buttons, text=label, font=FONT, padx=8, command=lambda k=key: choose(k)).pack(side="left", padx=4)
+    _place_near(win, parent)
+    win.grab_set()
+    parent.wait_window(win)
+    return answer["value"], remember.get()
 
 
 class ToolTip:
-    """Create Tooltip for a widget"""
-    def __init__(self, widget, text='Widget Info'):
-        self.widget = widget
-        self.text = text
-        self.widget.bind("<Enter>", self.enter)
-        self.widget.bind("<Leave>", self.leave)
-        self.tooltip_window = None
+    """Kurze Erklärung beim Überfahren mit der Maus."""
 
-    def enter(self, event=None):
-        x = self.widget.winfo_rootx() + 25
-        y = self.widget.winfo_rooty() + 25
+    def __init__(self, widget, text, delay=600):
+        self.widget, self.text, self.delay = widget, text, delay
+        self._job = None
+        self._win = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
 
-        self.tooltip_window = tw = Toplevel(self.widget)
-        tw.wm_overrideredirect(True)
-        tw.wm_geometry("+%d+%d" % (x, y))
+    def _schedule(self, event=None):
+        self._hide()
+        self._job = self.widget.after(self.delay, self._show)
 
-        label = Label(tw, text=self.text, justify='left',
-                     background="#FFFFE0", relief='solid', borderwidth=1,
-                     font=("Segoe UI", "8", "normal"))
-        label.pack(ipadx=1)
+    def _show(self):
+        self._job = None
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self._win = win = tk.Toplevel(self.widget)
+        win.wm_overrideredirect(True)
+        win.wm_geometry(f"+{x}+{y}")
+        tk.Label(win, text=self.text, justify="left", wraplength=340, bg="#FFFFE0", relief="solid",
+                 bd=1, font=FONT_SMALL, padx=6, pady=4).pack()
 
-    def leave(self, event=None):
-        if self.tooltip_window:
-            self.tooltip_window.destroy()
-            self.tooltip_window = None
+    def _hide(self, event=None):
+        if self._job:
+            self.widget.after_cancel(self._job)
+            self._job = None
+        if self._win is not None:
+            self._win.destroy()
+            self._win = None
 
 
-def resource_path(relative_path: str) -> str:
-    #Get absolute path to resource, works for dev and for PyInstaller
-    try:
-        # PyInstaller creates a temp folder and stores path in _MEIPASS
-        base_path = sys._MEIPASS
-    except Exception:
-        base_path = os.path.abspath(".")
+class BatchContext:
+    """Verbindung zwischen Hintergrund-Thread und Oberfläche (nur über eine Queue)."""
 
-    return os.path.join(base_path, relative_path)
-    
-    
-def docx_to_pdf(docx_path: str, pdf_path: str, disable_track_changes: bool) -> bool:
-    word = comtypes.client.CreateObject('Word.Application')
-    word.Visible = False
-    word.DisplayAlerts = False 
+    def __init__(self, events: queue.Queue):
+        self.events = events
+        self.cancel = threading.Event()
+        self._hidden_choice = None
 
-    try:
-        # ReadOnly=True prohibits locking the original document
-        doc = word.Documents.Open(os.path.abspath(docx_path), ReadOnly=True)
-        
-        # activating the window should help word with rendering the pictures correctly
-        doc.Activate() 
-    except comtypes.COMError as e:
-        messagebox.showerror("Word öffnen fehlgeschlagen", f"{docx_path}\n{e}")
+    def started(self, index):
+        self.events.put(("started", index))
+
+    def finished(self, index, status, text):
+        self.events.put(("finished", index, status, text))
+
+    def ask_hidden(self, path, comments, revisions):
+        if self._hidden_choice:
+            return self._hidden_choice
+        reply = queue.Queue()
+        self.events.put(("ask_hidden", path, comments, revisions, reply))
+        choice, for_all = reply.get()
+        if for_all:
+            self._hidden_choice = choice
+        return choice
+
+
+# --------------------------------------------------------------------------
+# Hauptfenster
+# --------------------------------------------------------------------------
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.settings = core.load_settings()
+        self.events = queue.Queue()
+        self.items = {}          # iid -> {"path", "kind", "status", "text", "target"}
+        self.ctx = None          # laufender Stapel
+        self.jobs = []           # [(iid, quelle, ziel)]
+        self.close_when_done = False
+        self._tab = TAB_WORD
+        self._dropped = []       # von der Fensterprozedur abgelegte Pfade
+        self.dnd_mode = "nicht verfügbar"
+        self._build_ui()
+        self._load_into_ui()
+        self._setup_drop()
+
+    # ---- Aufbau --------------------------------------------------------
+    def _build_ui(self):
+        root = self.root
+        root.title(f"{APP_NAME} v{VERSION}")
+        root.minsize(560, 640)
         try:
-            word.Quit()
-        except:
+            root.iconbitmap(core.resource_path("PDFTools.ico"))
+        except tk.TclError:
             pass
-        return False
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        style = ttk.Style()
+        style.configure("Treeview", font=FONT_SMALL, rowheight=22)
 
-    if disable_track_changes:
+        self._build_menu()
+        self._build_logo()
+
+        # Unterer Bereich zuerst packen, damit er beim Verkleinern sichtbar bleibt
+        bottom = tk.Frame(root)
+        bottom.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
+        self.start_button = tk.Button(bottom, font=FONT_BUTTON, fg="white", bg=COLOR_START, bd=2,
+                                      disabledforeground="#E5E7EB", activebackground="#1D4ED8",
+                                      activeforeground="white", command=self.on_start)
+        self.start_button.pack(fill="x", ipady=4)
+        self.progress = ttk.Progressbar(bottom, mode="determinate")
+        self.progress.pack(fill="x", pady=(6, 0))
+        self.status_var = tk.StringVar(value="Bereit.")
+        tk.Label(bottom, textvariable=self.status_var, font=FONT_SMALL, anchor="w").pack(fill="x")
+
+        self._build_output()
+        self._build_tabs()
+        self._build_file_list()
+
+    def _build_logo(self):
+        """Weißes Band über die volle Breite mit dem Logo in Originalgröße.
+
+        Ein Logo wird nie vergrößert (das macht es unscharf). Ist hla.png breiter
+        als das Fenster, wird es mit Pillow sauber verkleinert.
+        """
+        self._logo_source = None
+        self._logo_width = 0
+        self._logo_job = None
+        self.logo_label = tk.Label(self.root, bg="white", bd=0, highlightthickness=0, pady=6)
+        self.logo_label.pack(fill="x", padx=10, pady=(8, 4))
+        path = core.resource_path("hla.png")
         try:
-            delete_comments(doc)
-        except Exception as e:
-            print(f"Warnung beim Bereinigen: {e}")
+            image = tk.PhotoImage(file=path)
+            self.logo_label.config(image=image)
+            self.logo_label.image = image
+            if Image is not None:
+                self._logo_source = Image.open(path).convert("RGBA")
+                self.logo_label.bind("<Configure>", self._schedule_logo)
+        except (OSError, tk.TclError):
+            self.logo_label.pack_forget()
 
-    try:
-        # FIX: ExportAsFixedFormat instead of SaveAs
-        # - helps with locking issues
-        # - fixes bad pictures
-        doc.ExportAsFixedFormat(
-            OutputFileName=os.path.abspath(pdf_path),
-            ExportFormat=17,              # wdExportFormatPDF
-            OpenAfterExport=False,
-            OptimizeFor=0,                # 0 = print quality
-            Item=0,                       
-            IncludeDocProps=True,
-            CreateBookmarks=1,            # Bookmarks from headlines
-            DocStructureTags=True,        # Tags for inclusion
-            BitmapMissingFonts=True,
-            UseISO19005_1=True            # tries to aline with PDF/A-Standard
-        )
-    except comtypes.COMError as e:
-        # check if PDF is still opened
-        messagebox.showerror("PDF-Speicherung fehlgeschlagen", 
-                             f"Fehler beim Speichern von:\n{pdf_path}\n\n"
-                             f"Mögliche Ursachen:\n"
-                             f"- Die PDF ist noch in Acrobat/Edge geöffnet.\n\n"
-                             f"Word Fehlercode:\n {e}")
-        doc.Close(SaveChanges=0) # 0 = wdDoNotSaveChanges
-        word.Quit()
-        return False
+    def _schedule_logo(self, event=None):
+        if self._logo_job:
+            self.root.after_cancel(self._logo_job)
+        self._logo_job = self.root.after(80, self._render_logo)
 
-    # important: This keeps all changes so that comments are still there in case opening fails...
-    doc.Close(SaveChanges=0)
-    word.Quit()
-    return True
-
-
-
-def delete_comments(doc):
-    # Iterate over all comments and delete them
-    for comment in doc.Comments:
-        comment.Delete()
-        
-    # Only disable all TrackRevisions based on the user's choice
-    doc.TrackRevisions = False
-
-    # Accept all revisions
-    doc.AcceptAllRevisions()
-
-def select_docx_files(convert_btn, meta_btn, disable_track_changes_var):
-    pdf_count = 0
-
-    # set Button status
-    convert_btn.config(state="disabled", text="... einen Moment bitte ...", bg="#E5E7EB", fg="black")
-    root.update()
-
-    # parallel word instances warning
-    messagebox.showwarning(
-        title="Word-Fenster schließen!",
-        message=(
-            "Schließen Sie alle Word-Fenster und klicken Sie dann auf OK.\n\n"
-            "Erläuterung:\nUm fehlerfrei PDF zu erzeugen, dürfen keine anderen Word Instanzen parallel laufen."
-        )
-    )
-
-    # thread to close all (former) word processes
-    kill_thread = threading.Thread(target=kill_all_word, daemon=True)
-    kill_thread.start()
-    kill_thread.join()  # wait till all dead :)
-
-    # choose files
-    docx_filenames = filedialog.askopenfilenames(
-        title='Word-Dateien zur Erzeugung von PDF auswählen',
-        filetypes=[('Word Dokumente', '*.docx')]
-    )
-
-    # conversion
-    for docx_path in docx_filenames:
-        pdf_path = os.path.splitext(docx_path)[0] + ".pdf"
-        success = docx_to_pdf(docx_path, pdf_path, disable_track_changes_var.get())
-        if success:
-            pdf_count += 1
-
-        convert_btn.config(text=f"Anzahl erzeugte PDF: {pdf_count}")
-        root.update()
-    
-    revert_button_text(convert_button, meta_button)  
-    
-    if pdf_count:
-        messagebox.showinfo("Erledigt", f"{pdf_count} PDF wurden erstellt.")
-
-def create_pdfa_def(icc_path: str, def_filename: str) -> str:
-    """Erstellt die PostScript-Definitionsdatei für Ghostscript PDF/A-1 Konvertierung."""
-    # Ghostscript benötigt Forward Slashes, auch unter Windows
-    icc_path_gs = icc_path.replace("\\", "/")
-    
-    ps_content = f"""%!PS-Adobe-3.0
-% PDF/A-1 Definitionsdatei für Ghostscript
-/ICCProfile ({icc_path_gs}) def
-/OutputConditionIdentifier (sRGB) def
-/OutputCondition (sRGB IEC61966-2.1) def
-/RegistryName (http://www.color.org) def
-"""
-    
-    with open(def_filename, 'w', encoding='utf-8') as f:
-        f.write(ps_content)
-    
-    return os.path.abspath(def_filename)
-
-
-
-        
-def pdf_edit(meta_btn, pdf_format_var):
-    pdfcount = 0
-    meta_button.config(state="disabled", text="Bearbeite PDF...", bg="#E5E7EB", fg="black")
-    root.update()
-
-    # 1. PDF-Dateien auswählen
-    files = filedialog.askopenfilenames(
-        title='PDF-Dateien auswählen, die bearbeitet werden sollen', 
-        filetypes=[('PDF Dokumente', '*.pdf')]
-    )
-    
-    if not files:
-        revert_button_text(convert_button, meta_button)
-        return
-
-    # 2. Setup für Blista (PDF/A) Modus
-    pdfa_def_path = ""
-    icc_profile_path = ""
-
-    if pdf_format_var.get() == "Blista":
-        # Check Ghostscript
-        if shutil.which("gswin64c") is None:
-            messagebox.showerror("Fehler", "Ghostscript (gswin64c) wurde nicht im Pfad gefunden!")
-            revert_button_text(convert_button, meta_button)
+    def _render_logo(self):
+        self._logo_job = None
+        source = self._logo_source
+        if source is None:
             return
+        available = self.logo_label.winfo_width() - 20
+        width = min(available, source.width)  # nie vergrößern
+        if width < 50 or width == self._logo_width:
+            return
+        self._logo_width = width
+        if width == source.width:
+            image = ImageTk.PhotoImage(source)
+        else:
+            image = ImageTk.PhotoImage(source.resize((width, round(source.height * width / source.width)),
+                                                     Image.LANCZOS))
+        self.logo_label.config(image=image)
+        self.logo_label.image = image
 
-        # Benutzer nach ICC-Profil fragen
-        messagebox.showinfo("ICC-Profil benötigt", 
-            "Für die PDF/A-1 Konvertierung (Blista) wird ein ICC-Farbprofil benötigt.\n"
-            "Bitte wählen Sie im nächsten Fenster eine .icc Datei aus (z.B. sRGB Color Space Profile.icm).")
-        
-        icc_profile_path = filedialog.askopenfilename(
-            title='ICC-Farbprofil auswählen', 
-            filetypes=[('ICC Profile', '*.icc *.icm')]
+    def _setup_drop(self):
+        """Windows-eigene Ablage bevorzugen, tkinterdnd2 nur als Reserve."""
+        errors = []
+        if os.name == "nt":
+            try:
+                enable_native_file_drop(self.root, self._dropped.append)
+                self.dnd_mode = "aktiv (Windows)"
+                self.root.after(200, self._poll_drops)
+                return
+            except Exception as exc:
+                errors.append(f"Windows: {exc}")
+        if TkinterDnD is not None:
+            try:
+                TkinterDnD._require(self.root)
+                for widget in (self.root, self.tree):
+                    widget.drop_target_register(DND_FILES)
+                    widget.dnd_bind("<<Drop>>", self.on_drop)
+                self.dnd_mode = "aktiv (tkinterdnd2)"
+                return
+            except Exception as exc:
+                errors.append(f"tkinterdnd2: {exc}")
+        self.dnd_mode = "nicht verfügbar" + (f" ({'; '.join(errors)})" if errors else "")
+        self.placeholder.config(text="Klicken, um Dateien auszuwählen,\n"
+                                     "oder „Ordner …“ verwenden")
+
+    def _poll_drops(self):
+        if self._dropped:
+            batches, self._dropped[:] = list(self._dropped), []
+            for paths in batches:
+                self.add_paths(paths)
+        self.root.after(200, self._poll_drops)
+
+    def _build_menu(self):
+        menubar = tk.Menu(self.root)
+        file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Dateien hinzufügen …", accelerator="Strg+O", command=self.add_files_dialog)
+        file_menu.add_command(label="Ordner hinzufügen …", accelerator="Strg+Umschalt+O",
+                              command=self.add_folder_dialog)
+        file_menu.add_command(label="Erfolgreiche aus der Liste entfernen", command=self.remove_done)
+        file_menu.add_command(label="Liste leeren", command=self.clear_list)
+        file_menu.add_separator()
+        file_menu.add_command(label="Starten", accelerator="Strg+Enter", command=self.start_if_idle)
+        file_menu.add_separator()
+        file_menu.add_command(label="Beenden", command=self.on_close)
+        menubar.add_cascade(label="Datei", menu=file_menu)
+
+        extras = tk.Menu(menubar, tearoff=0)
+        path = core.sendto_shortcut_path()
+        self.sendto_var = tk.BooleanVar(value=bool(path and os.path.exists(path)))
+        extras.add_checkbutton(label="Im Explorer unter „Senden an“ anzeigen", variable=self.sendto_var,
+                               command=self.toggle_sendto, state="normal" if path else "disabled")
+        menubar.add_cascade(label="Extras", menu=extras)
+
+        help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label=f"Über {APP_NAME} …", accelerator="F1", command=self.show_info)
+        menubar.add_cascade(label="Hilfe", menu=help_menu)
+        self.root.config(menu=menubar)
+
+        # Tastenkürzel
+        self.root.bind("<Control-o>", lambda e: self.add_files_dialog())
+        self.root.bind("<Control-O>", lambda e: self.add_folder_dialog())  # mit Umschalt
+        self.root.bind("<Control-Return>", lambda e: self.start_if_idle())
+        self.root.bind("<F1>", lambda e: self.show_info())
+
+    def _build_file_list(self):
+        frame = tk.LabelFrame(self.root, text=" Dateien ", font=FONT)
+        frame.pack(side="top", fill="both", expand=True, padx=10, pady=4)
+
+        buttons = tk.Frame(frame)
+        buttons.pack(side="bottom", fill="x", padx=6, pady=(2, 6))
+        self.list_buttons = []
+        for text, command in (("Dateien …", self.add_files_dialog), ("Ordner …", self.add_folder_dialog),
+                              ("Entfernen", self.remove_selected), ("Liste leeren", self.clear_list)):
+            button = tk.Button(buttons, text=text, font=FONT_SMALL, command=command, padx=6)
+            button.pack(side="left", padx=(0, 4))
+            self.list_buttons.append(button)
+        self.recursive_var = tk.BooleanVar()
+        self.recursive_var_widget = tk.Checkbutton(buttons, text="Unterordner einbeziehen",
+                                                   variable=self.recursive_var, font=FONT_SMALL)
+        self.recursive_var_widget.pack(side="right")
+
+        self.drop_hint = tk.Label(frame, text="Doppelklick: Details · Rechtsklick: weitere Aktionen · "
+                                              "Entf: aus der Liste entfernen",
+                                  font=FONT_SMALL, fg="#6B7280", anchor="w")
+        self.drop_hint.pack(side="bottom", fill="x", padx=6)
+
+        list_frame = tk.Frame(frame)
+        list_frame.pack(fill="both", expand=True, padx=6, pady=(4, 0))
+        columns = ("name", "kind", "status", "folder")
+        self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=8, selectmode="extended")
+        for col, text, width, stretch in (("name", "Datei", 190, True), ("kind", "Art", 50, False),
+                                          ("status", "Status", 105, False), ("folder", "Ordner", 160, True)):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=width, stretch=stretch, anchor="w")
+        for status, color in STATUS_COLOR.items():
+            self.tree.tag_configure(status, foreground=color)
+        self.tree.tag_configure("inactive", foreground="#9CA3AF")
+        scroll = ttk.Scrollbar(list_frame, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.tree.bind("<Delete>", lambda e: self.remove_selected())
+        self.tree.bind("<Double-1>", self.show_item_details)
+        self.tree.bind("<Button-3>", self.show_context_menu)
+        self.tree.bind("<Control-a>", lambda e: self.tree.selection_set(self.tree.get_children()))
+        ToolTip(self.recursive_var_widget, "Beim Hinzufügen eines Ordners auch alle Unterordner durchsuchen. "
+                                           "Der Zielunterordner und bereits erzeugte Dateien (mit Namenszusatz) "
+                                           "werden dabei ausgelassen.")
+
+        # Platzhalter in der leeren Liste, Klick öffnet die Dateiauswahl
+        self.placeholder = tk.Label(list_frame, text="Dateien oder Ordner hierher ziehen\n"
+                                                     "oder hier klicken, um Dateien auszuwählen",
+                                    font=("Segoe UI", 11), fg="#9CA3AF", bg="white", cursor="hand2")
+        self.placeholder.bind("<Button-1>", lambda e: self.add_files_dialog())
+
+        self.context_menu = tk.Menu(self.root, tearoff=0)
+        self.context_menu.add_command(label="Original öffnen", command=lambda: self._open_selected("path"))
+        self.context_menu.add_command(label="Ergebnis öffnen", command=lambda: self._open_selected("target"))
+        self.context_menu.add_command(label="Ordner öffnen", command=lambda: self._open_selected("folder"))
+        self.context_menu.add_separator()
+        self.context_menu.add_command(label="Aus der Liste entfernen", command=self.remove_selected)
+        self.context_menu.add_command(label="Erfolgreiche aus der Liste entfernen", command=self.remove_done)
+
+    def _build_tabs(self):
+        """Zwei deutlich unterscheidbare Reiter: aktiver blau, darunter blau umrandeter Inhalt."""
+        container = tk.Frame(self.root)
+        container.pack(side="bottom", fill="x", padx=10, pady=(8, 4))
+        bar = tk.Frame(container)
+        bar.pack(fill="x")
+        self.tab_body = tk.Frame(container, highlightthickness=2, highlightbackground=COLOR_TAB_ACTIVE,
+                                 highlightcolor=COLOR_TAB_ACTIVE, bd=0)
+        self.tab_body.pack(fill="x")
+        self.tab_body.grid_columnconfigure(0, weight=1)
+        self.tab_buttons = []
+        for index, text in enumerate(("PDF aus Word erzeugen", "PDF bearbeiten")):
+            button = tk.Button(bar, text=text, font=FONT_TAB, relief="flat", bd=0, pady=7, cursor="hand2",
+                               command=lambda i=index: self.select_tab(i))
+            button.pack(side="left", fill="x", expand=True, padx=(0, 2) if index == 0 else 0)
+            self.tab_buttons.append(button)
+        self.tab_pages = []
+
+        # Reiter 1: Word -> PDF
+        # Beide Seiten liegen in derselben Zelle: der Bereich ist so hoch wie die größere
+        # Seite, beim Umschalten springt nichts
+        word = tk.Frame(self.tab_body, padx=10, pady=8)
+        word.grid(row=0, column=0, sticky="nsew")
+        self.tab_pages.append(word)
+        self.clean_var = tk.BooleanVar()
+        clean = tk.Checkbutton(word, text="Kommentare löschen, Änderungen annehmen und Nachverfolgung beenden",
+                               variable=self.clean_var, font=FONT)
+        clean.grid(row=0, column=0, columnspan=3, sticky="w")
+        ToolTip(clean, "Wirkt nur auf das PDF. Das Word-Dokument selbst wird nicht verändert.")
+        tk.Label(word, text="Ist das aus, fragt das Tool bei Dokumenten mit Kommentaren nach.",
+                 font=FONT_SMALL, fg="#6B7280").grid(row=1, column=0, columnspan=3, sticky="w", padx=(22, 0))
+        tk.Label(word, text="Autor im PDF:", font=FONT).grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.props_var = tk.StringVar(value=core.PROPS_KEEP)
+        props_menu = self._combobox(word, self.props_var, core.PROPS_MODES, 20)
+        props_menu.grid(row=2, column=1, sticky="w", padx=6, pady=(8, 0))
+        ToolTip(props_menu, "Welcher Autor in den Dokumenteigenschaften des PDF steht. "
+                            "Der Titel bleibt immer erhalten, Screenreader lesen ihn vor.")
+        self.author_var = tk.StringVar()
+        self.author_entry = tk.Entry(word, textvariable=self.author_var, font=FONT, width=24)
+        self.author_entry.grid(row=2, column=2, sticky="we", pady=(8, 0))
+        word.grid_columnconfigure(2, weight=1)
+
+        # Reiter 2: PDF bearbeiten
+        pdf = tk.Frame(self.tab_body, padx=10, pady=8)
+        pdf.grid(row=0, column=0, sticky="nsew")
+        self.tab_pages.append(pdf)
+        tk.Label(pdf, text="Bearbeitung:", font=FONT).grid(row=0, column=0, sticky="w")
+        self.mode_var = tk.StringVar(value=core.MODE_STRIP)
+        mode_menu = self._combobox(pdf, self.mode_var, core.PDF_MODES, 26)
+        mode_menu.grid(row=0, column=1, sticky="w", padx=6)
+        self.mode_hint = tk.Label(pdf, font=FONT_SMALL, fg="#6B7280", justify="left", wraplength=480)
+        self.mode_hint.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+    def _build_output(self):
+        frame = tk.LabelFrame(self.root, text=" Ausgabe ", font=FONT)
+        frame.pack(side="bottom", fill="x", padx=10, pady=4)
+        self.output_frame = frame
+        frame.grid_columnconfigure(2, weight=1)
+
+        self.watermark_on = tk.BooleanVar()
+        watermark = tk.Checkbutton(frame, text="Wasserzeichen:", variable=self.watermark_on, font=FONT,
+                                   command=self._refresh_view)
+        watermark.grid(row=0, column=0, sticky="w", padx=4, pady=3)
+        ToolTip(watermark, "Hellgrauer Text diagonal hinter dem Seiteninhalt. Bleibt PDF/A-tauglich und wird "
+                           "von Screenreadern nicht vorgelesen. Bilder können ihn verdecken.")
+        self.watermark_text = tk.StringVar()
+        self.watermark_entry = tk.Entry(frame, textvariable=self.watermark_text, font=FONT)
+        self.watermark_entry.grid(row=0, column=1, columnspan=3, sticky="we", padx=(0, 6))
+
+        tk.Label(frame, text="Speichern:", font=FONT).grid(row=1, column=0, sticky="w", padx=6, pady=3)
+        self.out_mode = tk.StringVar(value=OUT_SAME)
+        out_menu = self._combobox(frame, self.out_mode, core.OUT_MODES, 26)
+        out_menu.grid(row=1, column=1, sticky="w")
+        self.subfolder_var = tk.StringVar()
+        self.fixed_var = tk.StringVar()
+        self.out_entry = tk.Entry(frame, font=FONT)
+        self.out_entry.grid(row=1, column=2, sticky="we", padx=4)
+        self.browse_button = tk.Button(frame, text="…", font=FONT_SMALL, width=3, command=self.choose_fixed_folder)
+        self.browse_button.grid(row=1, column=3, padx=(0, 6))
+
+        tk.Label(frame, text="Namenszusatz:", font=FONT).grid(row=2, column=0, sticky="w", padx=6, pady=(3, 6))
+        self.suffix_var = tk.StringVar()
+        suffix_entry = tk.Entry(frame, textvariable=self.suffix_var, font=FONT, width=27)
+        suffix_entry.grid(row=2, column=1, sticky="w", pady=(3, 0))
+        ToolTip(suffix_entry, f"Wird an den Dateinamen angehängt. {core.DATE_PLACEHOLDER} wird durch das "
+                              "heutige Datum ersetzt. Leer = gleicher Name; im Reiter „PDF bearbeiten“ "
+                              "wird dann das Original überschrieben.")
+        self.suffix_preview = tk.Label(frame, font=FONT_SMALL, fg="#6B7280", anchor="w")
+        self.suffix_preview.grid(row=2, column=2, columnspan=2, sticky="w", padx=4, pady=(3, 0))
+        tk.Label(frame, text=f"{core.DATE_PLACEHOLDER} wird durch das heutige Datum (JJMMTT) ersetzt, "
+                             "leer = gleicher Name wie das Original",
+                 font=FONT_SMALL, fg="#6B7280").grid(row=3, column=0, columnspan=4, sticky="w", padx=6, pady=(0, 6))
+        self.suffix_var.trace_add("write", lambda *a: self._update_suffix_preview())
+
+    def _combobox(self, parent, variable, values, width):
+        box = ttk.Combobox(parent, textvariable=variable, values=list(values), state="readonly",
+                           width=width, font=FONT)
+        box.bind("<<ComboboxSelected>>", lambda e: (box.selection_clear(), self._refresh_view()))
+        self.comboboxes = getattr(self, "comboboxes", []) + [box]
+        return box
+
+    def _set_inputs_enabled(self, enabled):
+        """Während der Verarbeitung Einstellungen sperren, danach wiederherstellen."""
+        for box in getattr(self, "comboboxes", []):
+            box.config(state="readonly" if enabled else "disabled")
+        for widget in self.tab_buttons + self.list_buttons:
+            widget.config(state="normal" if enabled else "disabled")
+        for frame in self.tab_pages + [self.output_frame]:
+            for child in frame.winfo_children():
+                if isinstance(child, (tk.Entry, tk.Checkbutton, tk.Button)):
+                    child.config(state="normal" if enabled else "disabled")
+        if enabled:
+            self._refresh_view()  # abhängige Felder wieder richtig (de)aktivieren
+
+    def _restore_geometry(self):
+        geometry = self.settings.get("geometry", "")
+        match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", geometry)
+        if not match:
+            return
+        width, height, x, y = map(int, match.groups())
+        # nur übernehmen, wenn das Fenster sichtbar auf dem Bildschirm liegt (z. B. Monitor abgesteckt)
+        if 0 <= x < self.root.winfo_screenwidth() - 100 and 0 <= y < self.root.winfo_screenheight() - 100:
+            self.root.geometry(f"{width}x{height}+{x}+{y}")
+
+    # ---- Einstellungen -------------------------------------------------
+    def _load_into_ui(self):
+        s = self.settings
+        self.recursive_var.set(s["recursive"])
+        self.clean_var.set(s["clean"])
+        self.props_var.set(s["props_mode"] if s["props_mode"] in core.PROPS_MODES else core.PROPS_KEEP)
+        self.author_var.set(s["author"])
+        self.mode_var.set(s["pdf_mode"] if s["pdf_mode"] in core.PDF_MODES else core.MODE_STRIP)
+        self.watermark_on.set(s["watermark_on"])
+        self.watermark_text.set(s["watermark_text"])
+        self.out_mode.set(s["out_mode"] if s["out_mode"] in core.OUT_MODES else OUT_SAME)
+        self.subfolder_var.set(s["subfolder"])
+        self.fixed_var.set(s["fixed_folder"])
+        self.suffix_var.set(s["suffix"])
+        self.watermark_text.trace_add("write", lambda *a: self._update_start_button())
+        for variable in (self.out_mode, self.subfolder_var):
+            variable.trace_add("write", lambda *a: self._update_suffix_preview())
+        self.select_tab(TAB_PDF if s["tab"] == TAB_PDF else TAB_WORD)
+        self._restore_geometry()
+
+    def _store_settings(self):
+        self.settings.update(
+            tab=self.current_tab(), recursive=self.recursive_var.get(), clean=self.clean_var.get(),
+            props_mode=self.props_var.get(), author=self.author_var.get(), pdf_mode=self.mode_var.get(),
+            watermark_on=self.watermark_on.get(), watermark_text=self.watermark_text.get(),
+            out_mode=self.out_mode.get(), subfolder=self.subfolder_var.get(),
+            fixed_folder=self.fixed_var.get(), suffix=self.suffix_var.get(),
         )
-
-        if not icc_profile_path:
-            messagebox.showwarning("Abbruch", "Ohne ICC-Profil kann kein valides PDF/A-1 erstellt werden.")
-            revert_button_text(convert_button, meta_button)
-            return
-
-        # Definitionsdatei erstellen
         try:
-            pdfa_def_path = create_pdfa_def(icc_profile_path, "PDFA_def.ps")
-        except Exception as e:
-            messagebox.showerror("Fehler", f"Konnte Definitionsdatei nicht erstellen:\n{e}")
-            revert_button_text(convert_button, meta_button)
-            return
+            if self.root.state() == "normal":
+                self.settings["geometry"] = self.root.winfo_geometry()
+        except tk.TclError:
+            pass
+        core.save_settings(self.settings)
 
-    # 3. Dateien verarbeiten
-    for file in files:
-        name, extension = os.path.splitext(file)
-        temp_source = name + "_source" + extension
-
-        # Umbenennen (Source sichern)
-        try:
-            os.rename(file, temp_source)
-        except (PermissionError, FileExistsError) as e:
-            messagebox.showerror("Fehler", f"Zugriffsfehler bei {file}:\n{e}")
-            continue
-
-        try:
-            if pdf_format_var.get() == "Blista":
-                # Ghostscript Kommando
-                gs_cmd = [
-                    "gswin64c",
-                    "-dPDFA=1",                      # PDF/A-1 Flag
-                    "-dBATCH", "-dNOPAUSE", "-dNOOUTERSAVE",
-                    "-sDEVICE=pdfwrite",
-                    "-sProcessColorModel=DeviceRGB", # RGB für Word-Grafiken
-                    "-dPDFACompatibilityPolicy=1",   # Fallback bei Fehlern
-                    f"-sOutputFile={file}",
-                    pdfa_def_path,                   
-                    temp_source
-                ]
-                
-                # Ausführen (Fehler abfangen)
-                process = subprocess.run(gs_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                if process.returncode != 0:
-                    # Fehler dekodieren
-                    err_msg = process.stderr.decode('cp1252', errors='ignore')
-                    raise subprocess.CalledProcessError(process.returncode, gs_cmd, stderr=process.stderr)
+    # ---- Anzeige aktualisieren -----------------------------------------
+    def select_tab(self, index):
+        self._tab = index
+        for i, (button, page) in enumerate(zip(self.tab_buttons, self.tab_pages)):
+            if i == index:
+                button.config(bg=COLOR_TAB_ACTIVE, fg="white", activebackground=COLOR_TAB_ACTIVE,
+                              activeforeground="white")
+                page.tkraise()
             else:
-                # "Nur säubern" Logik
-                reader = PdfReader(temp_source)
-                writer = PdfWriter()
-                for page in reader.pages:
-                    writer.add_page(page)
-                writer.add_metadata({})
-                if "/Metadata" in writer._root_object:
-                    del writer._root_object["/Metadata"]
-                
-                with open(file, "wb") as f_out:
-                    writer.write(f_out)
+                button.config(bg=COLOR_TAB_INACTIVE, fg="#374151", activebackground="#D1D5DB",
+                              activeforeground="#111827")
+        self._refresh_view()
 
-            pdfcount += 1
-            os.remove(temp_source) # Temp nur bei Erfolg löschen
+    def current_tab(self):
+        return self._tab
 
-        except subprocess.CalledProcessError as e:
-            # Ghostscript spezifische Fehlermeldung
-            err_msg = e.stderr.decode('cp1252', errors='ignore')
-            messagebox.showerror("Konvertierungsfehler", 
-                f"Ghostscript konnte {os.path.basename(file)} nicht konvertieren.\n\n"
-                f"Fehler:\n{err_msg}\n\n"
-                "Die Datei wird zurückgesetzt.")
-            if os.path.exists(temp_source):
-                if os.path.exists(file): os.remove(file)
-                os.rename(temp_source, file)
-                
-        except Exception as e:
-            # Allgemeine Fehler
-            messagebox.showerror("Fehler", f"Fehler bei {file}:\n{e}")
-            if os.path.exists(temp_source):
-                if os.path.exists(file): os.remove(file)
-                os.rename(temp_source, file)
+    def current_kind(self):
+        return "word" if self.current_tab() == TAB_WORD else "pdf"
 
-    # Aufräumen: Definitionsdatei löschen
-    if pdfa_def_path and os.path.exists(pdfa_def_path):
-        os.remove(pdfa_def_path)
+    def _refresh_view(self):
+        self.author_entry.config(state="normal" if self.props_var.get() == PROPS_SET else "disabled")
+        self.watermark_entry.config(state="normal" if self.watermark_on.get() else "disabled")
 
-    revert_button_text(convert_button, meta_button)
-    
-    if pdfcount > 0:
-        messagebox.showinfo("Erledigt", f"{pdfcount} PDF wurden bearbeitet.")
+        mode = self.out_mode.get()
+        if mode in (OUT_SUB, OUT_FIXED):
+            variable = self.subfolder_var if mode == OUT_SUB else self.fixed_var
+            self.out_entry.config(textvariable=variable, state="normal")
+        else:
+            self.out_entry.config(textvariable="", state="normal")
+            self.out_entry.delete(0, "end")
+            self.out_entry.config(state="disabled")
+        self.browse_button.config(state="normal" if mode == OUT_FIXED else "disabled")
 
-def show_temp_message(title: str, message: str, seconds: int = 5):
-    # Create a new top-level window for the message.
-    temp_window = Toplevel()
-    temp_window.overrideredirect(True)  # no topic for window
-    
-    #screen center
-    screen_width = temp_window.winfo_screenwidth()
-    screen_height = temp_window.winfo_screenheight()
+        hints = {
+            core.MODE_STRIP: "Entfernt Autor, Software, Datumsangaben und XMP-Metadaten. "
+                             "Lesezeichen, Links und Tags bleiben erhalten.",
+            MODE_BLISTA: "Wandelt in PDF/A-1b um (Ghostscript erforderlich). Für Word-Dokumente ist "
+                         "der Word-Export besser geeignet: er erzeugt bereits PDF/A mit Tags.",
+            MODE_NONE: "Fügt nur das Wasserzeichen hinzu (unten unter „Ausgabe“ einschalten).",
+        }
+        self.mode_hint.config(text=hints.get(self.mode_var.get(), ""))
 
-    # position of message
-    x = (screen_width // 2) - 150
-    y = (screen_height // 2) - 50
+        if not self.ctx:
+            kind = self.current_kind()
+            for iid, item in self.items.items():
+                if item["kind"] != kind:
+                    tags = ["inactive"]
+                else:
+                    tags = [item["status"]] if item["status"] in STATUS_COLOR else []
+                self.tree.item(iid, tags=tags)
+        self._update_start_button()
 
-    # set window size
-    temp_window.geometry(f"300x100+{x}+{y}")
-    temp_window.title(title)
+    def _update_suffix_preview(self):
+        """Zeigt am Beispiel der ersten passenden Datei, wohin gespeichert wird."""
+        suffix = core.expand_suffix(self.suffix_var.get())
+        bad = core.INVALID_NAME_CHARS & set(suffix)
+        if bad:
+            self.suffix_preview.config(text="unzulässige Zeichen: " + " ".join(sorted(bad)), fg="#B91C1C")
+            return
+        example = next((item["path"] for iid in self.tree.get_children()
+                        for item in [self.items[iid]] if item["kind"] == self.current_kind()), None)
+        name = os.path.splitext(os.path.basename(example))[0] if example else "Bericht"
+        if len(name) > 28:
+            name = name[:12] + "…" + name[-12:]
+        where = {OUT_SUB: f"{self.subfolder_var.get().strip() or '?'}\\", OUT_FIXED: "…\\"}.get(
+            self.out_mode.get(), "")
+        self.suffix_preview.config(text=f"→ {where}{name}{suffix}.pdf", fg="#6B7280")
 
-    # Label for message
-    label = Label(temp_window, text=message, font=("Helvetica", 12), pady=20)
-    label.pack()
+    def _update_start_button(self):
+        if self.ctx:
+            return
+        count = sum(1 for item in self.items.values() if item["kind"] == self.current_kind())
+        if self.current_tab() == TAB_WORD:
+            text = f"{count} Word-Datei(en) in PDF umwandeln"
+        else:
+            text = f"{count} PDF bearbeiten"
+        nothing_to_do = (self.current_tab() == TAB_PDF and self.mode_var.get() == MODE_NONE
+                         and not self.watermark_on.get())
+        if self.items:
+            self.placeholder.place_forget()
+        else:
+            self.placeholder.place(relx=0.5, rely=0.5, anchor="center")
+        self._update_suffix_preview()
+        if count == 0 and self.items:
+            text = ("Keine Word-Dateien in der Liste" if self.current_tab() == TAB_WORD
+                    else "Keine PDF in der Liste")
+        elif count == 0:
+            text = "Zuerst Dateien hinzufügen"
+        elif nothing_to_do:
+            text = "Bitte Wasserzeichen einschalten"
+        self.start_button.config(text=text, bg=COLOR_START,
+                                 state="normal" if count and not nothing_to_do else "disabled")
 
-    # kill message after x seconds
-    temp_window.after(seconds * 1000, temp_window.destroy)
+    # ---- Dateiliste ----------------------------------------------------
+    def add_paths(self, paths):
+        if self.ctx:
+            self.status_var.set("Während der Verarbeitung können keine Dateien hinzugefügt werden.")
+            return
+        skip_dirs = [self.subfolder_var.get()] if self.out_mode.get() == OUT_SUB else []
+        found, ignored, outputs = core.collect_files(paths, self.recursive_var.get(), skip_dirs,
+                                                     core.output_name_pattern(self.suffix_var.get()))
+        known = {os.path.normcase(item["path"]) for item in self.items.values()}
+        added = {"word": 0, "pdf": 0}
+        for path, kind in found:
+            if os.path.normcase(path) in known:
+                continue
+            known.add(os.path.normcase(path))
+            iid = self.tree.insert("", "end", values=(os.path.basename(path), KIND_LABEL[kind], "",
+                                                      os.path.dirname(path)))
+            self.items[iid] = {"path": path, "kind": kind, "status": None, "text": "", "target": None}
+            added[kind] += 1
 
+        # passenden Reiter wählen, wenn nur eine Art hinzukam
+        if added["word"] and not added["pdf"]:
+            self.select_tab(TAB_WORD)
+        elif added["pdf"] and not added["word"]:
+            self.select_tab(TAB_PDF)
+        message = f"{added['word']} Word-Datei(en) und {added['pdf']} PDF hinzugefügt."
+        if outputs:
+            message += f" {outputs} bereits erzeugte Datei(en) ausgelassen."
+        if ignored:
+            message += f" {ignored} nicht unterstützte Datei(en) ignoriert."
+        self.status_var.set(message)
+        if paths:
+            first = paths[0]
+            self.settings["last_dir"] = first if os.path.isdir(first) else os.path.dirname(first)
+        self._refresh_view()
 
-def revert_button_text(convert_btn: Button, meta_btn: Button):
-    # Reset button to original text
-    meta_btn.config(state="active", text = "PDF bearbeiten", bg="#1E40AF", fg="white")
-    # Enable the button again to create another batch of PDF files.
-    convert_btn.config(state="active", text="PDF aus Word erzeugen", bg="#2563EB", fg="white")
+    def on_drop(self, event):
+        self.add_paths(list(self.root.tk.splitlist(event.data)))
+        return event.action
 
-def kill_all_word():
-    # Iterate over all running processes
-    for proc in psutil.process_iter():
+    def add_files_dialog(self):
+        files = filedialog.askopenfilenames(
+            title="Dateien hinzufügen", initialdir=self.settings["last_dir"] or None,
+            filetypes=[("Word und PDF", "*.docx *.pdf"), ("Word-Dokumente", "*.docx"),
+                       ("PDF-Dokumente", "*.pdf")])
+        if files:
+            self.add_paths(list(files))
+
+    def add_folder_dialog(self):
+        folder = filedialog.askdirectory(title="Ordner hinzufügen", initialdir=self.settings["last_dir"] or None)
+        if folder:
+            self.add_paths([folder])
+
+    def remove_selected(self):
+        if self.ctx:
+            return
+        for iid in self.tree.selection():
+            self.tree.delete(iid)
+            self.items.pop(iid, None)
+        self._update_start_button()
+
+    def remove_done(self):
+        if self.ctx:
+            return
+        for iid in [i for i, item in self.items.items() if item["status"] in (ST_OK, ST_NOTE)]:
+            self.tree.delete(iid)
+            self.items.pop(iid, None)
+        self._update_start_button()
+
+    def show_context_menu(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        item = self.items[iid]
+        has_result = bool(item["target"] and os.path.exists(item["target"]))
+        self.context_menu.entryconfig("Ergebnis öffnen", state="normal" if has_result else "disabled")
+        busy = "disabled" if self.ctx else "normal"
+        self.context_menu.entryconfig("Aus der Liste entfernen", state=busy)
+        self.context_menu.entryconfig("Erfolgreiche aus der Liste entfernen", state=busy)
+        self.context_menu.tk_popup(event.x_root, event.y_root)
+
+    def _open_selected(self, what):
+        selection = self.tree.selection()
+        if not selection:
+            return
+        item = self.items[selection[0]]
+        if what == "folder":
+            path = os.path.dirname(item["target"] if item["target"] and os.path.exists(item["target"])
+                                   else item["path"])
+        else:
+            path = item[what]
+        if path and os.path.exists(path):
+            core.open_folder(path)
+
+    def clear_list(self):
+        if self.ctx:
+            return
+        self.tree.delete(*self.tree.get_children())
+        self.items.clear()
+        self.status_var.set("Bereit.")
+        self._update_start_button()
+
+    def _set_status(self, iid, status, text=None):
+        item = self.items.get(iid)
+        if not item:
+            return
+        item["status"] = status
+        if text is not None:
+            item["text"] = text
+        self.tree.set(iid, "status", STATUS_LABEL.get(status, ""))
+        self.tree.item(iid, tags=[status] if status in STATUS_COLOR else [])
+
+    def show_item_details(self, event):
+        iid = self.tree.identify_row(event.y)
+        item = self.items.get(iid)
+        if not item:
+            return
+        lines = [f"Datei: {item['path']}"]
+        if item["target"]:
+            lines.append(f"Ziel: {item['target']}")
+        lines.append(f"Status: {STATUS_LABEL.get(item['status'], 'noch nicht verarbeitet')}")
+        if item["text"]:
+            lines += ["", item["text"]]
+        show = messagebox.showerror if item["status"] == ST_ERROR else messagebox.showinfo
+        show(os.path.basename(item["path"]), "\n".join(lines))
+
+    def choose_fixed_folder(self):
+        folder = filedialog.askdirectory(title="Zielordner wählen",
+                                         initialdir=self.fixed_var.get() or self.settings["last_dir"] or None)
+        if folder:
+            self.fixed_var.set(os.path.normpath(folder))
+
+    # ---- Start ---------------------------------------------------------
+    def _output_options(self):
+        return core.OutputOptions(mode=self.out_mode.get(), subfolder=self.subfolder_var.get(),
+                                  fixed_folder=self.fixed_var.get(), suffix=self.suffix_var.get())
+
+    def start_if_idle(self):
+        """Für Menü und Tastenkürzel: nur starten, nie versehentlich abbrechen."""
+        if not self.ctx and str(self.start_button.cget("state")) == "normal":
+            self.on_start()
+
+    def on_start(self):
+        if self.ctx:
+            return self._request_cancel()
+        tab = self.current_tab()
+        kind = self.current_kind()
+        output = self._output_options()
+        watermark = self.watermark_text.get().strip() if self.watermark_on.get() else ""
         try:
-            # Get process details as a named tuple
-            process_info = proc.as_dict(attrs=['pid', 'name'])
-            process_name = process_info['name'].lower()
-        
-            # Check if the process is Microsoft Word
-            if 'winword.exe' == process_name:
-            # Terminate the process
-                process = psutil.Process(process_info['pid'])
-                process.terminate()
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                pass
+            output.validate()
+            if self.watermark_on.get() and not watermark:
+                raise ToolError("Bitte einen Text für das Wasserzeichen eingeben.")
+            if watermark:
+                core.Watermark(watermark)  # Schrift und Text früh prüfen
+        except ToolError as exc:
+            messagebox.showerror("Einstellungen prüfen", str(exc))
+            return
+
+        selected = [iid for iid in self.tree.get_children() if self.items[iid]["kind"] == kind]
+        jobs = [(iid, self.items[iid]["path"], output.target_for(self.items[iid]["path"])) for iid in selected]
+        pairs = [(src, dst) for _, src, dst in jobs]
+
+        collisions = core.find_collisions(pairs)
+        if collisions:
+            messagebox.showerror("Gleiche Zieldateien",
+                                 "Mehrere Dateien würden unter demselben Namen gespeichert:\n\n"
+                                 + self._short_list(collisions)
+                                 + "\n\nBitte einen anderen Speicherort oder Namenszusatz wählen.")
+            return
+        existing = [dst for src, dst in pairs if os.path.exists(dst) and not core.same_path(src, dst)]
+        if existing and not messagebox.askyesno(
+                "Dateien überschreiben?",
+                f"{len(existing)} Datei(en) existieren bereits und werden überschrieben:\n\n"
+                + self._short_list(existing) + "\n\nFortfahren?"):
+            return
+
+        if tab == TAB_WORD:
+            if not self._ensure_word_closed():
+                return
+            opts = core.WordOptions(clean=self.clean_var.get(), props_mode=self.props_var.get(),
+                                    author=self.author_var.get(), watermark=watermark)
+            worker = core.run_word_batch
+        else:
+            opts = core.PdfOptions(mode=self.mode_var.get(), watermark=watermark)
+            if opts.mode == MODE_BLISTA:
+                opts.gs_exe = core.find_ghostscript()
+                if not opts.gs_exe:
+                    messagebox.showerror("Ghostscript fehlt",
+                                         "Ghostscript wurde weder im PATH noch unter "
+                                         "C:\\Program Files\\gs gefunden.\n\n"
+                                         "Download: https://ghostscript.com/releases/")
+                    return
+                opts.icc_profile = self._get_icc_profile()
+                if not opts.icc_profile:
+                    return
+            worker = core.run_pdf_batch
+
+        self._store_settings()
+        self.run_info = self._describe_run(tab, opts, output)
+        self._run(jobs, worker, opts)
+
+    def _get_icc_profile(self):
+        for candidate in (self.settings["icc_profile"], core.WINDOWS_SRGB_PROFILE):
+            if candidate and os.path.isfile(candidate):
+                return candidate
+        messagebox.showinfo("ICC-Profil benötigt",
+                            "Für PDF/A wird ein sRGB-Farbprofil benötigt.\n"
+                            "Bitte wählen Sie im nächsten Fenster eine .icc/.icm-Datei aus.")
+        path = filedialog.askopenfilename(title="ICC-Farbprofil auswählen",
+                                          filetypes=[("ICC-Profile", "*.icc *.icm")])
+        if path:
+            self.settings["icc_profile"] = path
+        return path or None
+
+    def _ensure_word_closed(self) -> bool:
+        while core.word_pids():
+            choice, _ = ask_choice(
+                self.root, "Word ist geöffnet",
+                "Damit die PDF fehlerfrei erzeugt werden, darf Word nicht parallel laufen.\n\n"
+                "Bitte speichern Sie Ihre Dokumente, schließen Sie Word und klicken Sie auf "
+                "„Erneut prüfen“.\n\n"
+                "Ist kein Word-Fenster zu sehen, hängt noch ein unsichtbarer Word-Prozess. "
+                "Dann „Word beenden“ wählen.",
+                [("retry", "Erneut prüfen"), ("kill", "Word beenden"), ("cancel", "Abbrechen")])
+            if choice == "kill":
+                if messagebox.askyesno("Word beenden?",
+                                       "Alle Word-Prozesse werden beendet.\n"
+                                       "Nicht gespeicherte Änderungen gehen dabei verloren!\n\n"
+                                       "Wirklich fortfahren?", icon="warning", default="no"):
+                    core.stop_processes(core.word_pids())
+            elif choice != "retry":
+                return False
+        return True
+
+    # ---- Hintergrund-Verarbeitung -------------------------------------
+    def _describe_run(self, tab, opts, output):
+        """Kopfdaten fürs Protokoll: Aktion und die wirksamen Einstellungen."""
+        rows = []
+        if tab == TAB_WORD:
+            rows.append(("Aktion", "PDF aus Word erzeugen"))
+            rows.append(("Kommentare", "gelöscht, Änderungen angenommen" if opts.clean
+                         else "nicht bereinigt (Rückfrage bei Bedarf)"))
+            author = {core.PROPS_KEEP: "aus Word übernommen", core.PROPS_REMOVE: "entfernt"}.get(
+                opts.props_mode, f"„{opts.author.strip()}“")
+            rows.append(("Autor", author))
+        else:
+            rows.append(("Aktion", f"PDF bearbeiten – {opts.mode}"))
+        rows.append(("Wasserzeichen", f"„{opts.watermark}“" if opts.watermark else "keins"))
+        rows.append(("Namenszusatz", output.resolved_suffix or "keiner (gleicher Name)"))
+        return {"rows": rows, "started": datetime.now(), "finished": None}
+
+    def _run(self, jobs, worker, opts):
+        self.jobs = jobs
+        self.ctx = ctx = BatchContext(self.events)
+        for iid, _, target in jobs:
+            self.items[iid]["target"] = target
+            self._set_status(iid, ST_WAIT, "")
+        self.progress.config(maximum=max(len(jobs), 1), value=0)
+        self.start_button.config(text="Abbrechen", bg=COLOR_CANCEL, state="normal")
+        self._set_inputs_enabled(False)
+
+        pairs = [(src, dst) for _, src, dst in jobs]
+
+        def run():
+            try:
+                worker(pairs, opts, ctx)
+            except Exception as exc:  # Fehler außerhalb einer einzelnen Datei
+                self.events.put(("fatal", core.friendly_error(exc)))
+            self.events.put(("done",))
+
+        threading.Thread(target=run, daemon=True).start()
+        self.root.after(100, self._poll)
+
+    def _poll(self):
+        try:
+            while True:
+                event = self.events.get_nowait()
+                kind = event[0]
+                if kind == "started":
+                    iid, source, _ = self.jobs[event[1]]
+                    self._set_status(iid, ST_RUN)
+                    self.tree.see(iid)
+                    self.status_var.set(f"Datei {event[1] + 1} von {len(self.jobs)}: {os.path.basename(source)}")
+                elif kind == "finished":
+                    _, index, status, text = event
+                    self._set_status(self.jobs[index][0], status, text)
+                    self.progress.config(value=index + 1)
+                elif kind == "ask_hidden":
+                    self._answer_hidden(*event[1:])
+                elif kind == "fatal":
+                    messagebox.showerror("Fehler", event[1])
+                elif kind == "done":
+                    self._finish()
+                    return
+        except queue.Empty:
+            pass
+        self.root.after(100, self._poll)
+
+    def _answer_hidden(self, path, comments, revisions, reply):
+        choice, for_all = ask_choice(
+            self.root, "Kommentare gefunden",
+            f"„{os.path.basename(path)}“ enthält {comments} Kommentar(e) und "
+            f"{revisions} nachverfolgte Änderung(en).\n\n"
+            "Diese wären im PDF sichtbar. Wie soll verfahren werden?",
+            [(core.HIDDEN_CLEAN, "Bereinigen"), (core.HIDDEN_KEEP, "Trotzdem so exportieren"),
+             (core.HIDDEN_SKIP, "Überspringen")],
+            checkbox="Für alle weiteren Dateien dieses Durchlaufs übernehmen")
+        reply.put((choice or core.HIDDEN_SKIP, for_all and choice is not None))
+
+    def _finish(self):
+        self.run_info["finished"] = datetime.now()
+        cancelled = self.ctx.cancel.is_set()
+        self.ctx = None
+        for iid, _, _ in self.jobs:
+            if self.items.get(iid, {}).get("status") in (ST_WAIT, ST_RUN):
+                self._set_status(iid, ST_SKIP, "Nicht verarbeitet (abgebrochen).")
+        self._set_inputs_enabled(True)
+        counts = {}
+        for iid, _, _ in self.jobs:
+            status = self.items.get(iid, {}).get("status")
+            counts[status] = counts.get(status, 0) + 1
+        done = counts.get(ST_OK, 0) + counts.get(ST_NOTE, 0)
+        self.status_var.set(f"Fertig: {done} erfolgreich, {counts.get(ST_ERROR, 0)} Fehler, "
+                            f"{counts.get(ST_SKIP, 0)} übersprungen.")
+        if self.close_when_done:
+            self.on_close()
+            return
+        self.show_summary(cancelled)
+
+    def _request_cancel(self):
+        self.ctx.cancel.set()
+        self.start_button.config(text="Wird nach der aktuellen Datei abgebrochen …", state="disabled")
+
+    def on_close(self):
+        if self.ctx:
+            if messagebox.askyesno("Verarbeitung läuft",
+                                   "Die Verarbeitung läuft noch.\n"
+                                   "Nach der aktuellen Datei abbrechen und das Programm beenden?"):
+                self.close_when_done = True
+                self._request_cancel()
+            return
+        self._store_settings()
+        self.root.destroy()
+
+    # ---- Ergebnis ------------------------------------------------------
+    @staticmethod
+    def _short_list(paths, limit=8):
+        names = [os.path.basename(p) for p in paths[:limit]]
+        if len(paths) > limit:
+            names.append(f"... und {len(paths) - limit} weitere")
+        return "\n".join(names)
+
+    def _report_lines(self, cancelled):
+        """Protokoll als Zeilen aus (Text, Stil)-Teilen. Stil "label" markiert Spaltenbeschriftungen."""
+        info = self.run_info
+        started, finished = info["started"], info["finished"] or datetime.now()
+        seconds = round((finished - started).total_seconds())
+        duration = "unter 1 s" if seconds < 1 else (f"{seconds} s" if seconds < 60
+                                                     else f"{seconds // 60} min {seconds % 60} s")
+
+        counts = {status: 0 for status in STATUS_ICON}
+        for iid, _, _ in self.jobs:
+            status = self.items.get(iid, {}).get("status")
+            if status in counts:
+                counts[status] += 1
+        parts = [f"{counts[ST_OK] + counts[ST_NOTE]} von {len(self.jobs)} erfolgreich"]
+        for status, word in ((ST_NOTE, "mit Hinweis"), (ST_ERROR, "Fehler"), (ST_SKIP, "übersprungen")):
+            if counts[status]:
+                parts.append(f"{counts[status]} {word}")
+        result_style = ST_ERROR if counts[ST_ERROR] else (ST_NOTE if counts[ST_NOTE] or counts[ST_SKIP] else ST_OK)
+
+        lines = [
+            [(f"Protokoll {APP_NAME} {VERSION}", "title")],
+            [(f"{started:%d.%m.%Y, %H:%M} Uhr · Dauer {duration}", "muted")],
+            [],
+        ]
+        lines += [[(label, "label"), (value, "")] for label, value in info["rows"]]
+        lines.append([("Ergebnis", "label"), (" · ".join(parts), result_style)])
+        if cancelled:
+            lines.append([("", "label"), ("Vom Benutzer abgebrochen", ST_NOTE)])
+
+        # nach Quell- und Zielordner gruppieren, damit lange Pfade nur einmal erscheinen
+        groups = {}
+        for iid, source, target in self.jobs:
+            key = (os.path.dirname(source), os.path.dirname(target))
+            groups.setdefault(key, []).append((iid, source))
+        for (source_dir, target_dir), entries in groups.items():
+            lines += [[], [("─" * 60, "muted")]]
+            if core.same_path(source_dir, target_dir):
+                lines.append([("Ordner", "label"), (source_dir, "folder")])
+            else:
+                lines.append([("Von", "label"), (source_dir, "folder")])
+                lines.append([("Nach", "label"), (target_dir, "folder")])
+            lines.append([])
+            for iid, source in entries:
+                item = self.items.get(iid, {})
+                status = item.get("status")
+                lines.append([(f"  {STATUS_ICON.get(status, '·')}  ", status or ""),
+                              (os.path.basename(source), "")])
+                for message in (item.get("text") or "").splitlines():
+                    lines.append([("        " + message, status if status == ST_ERROR else "muted")])
+        return lines
+
+    @staticmethod
+    def _plain_text(lines):
+        out = []
+        for line in lines:
+            out.append("".join(text.ljust(15) if style == "label" else text for text, style in line).rstrip())
+        return "\n".join(out) + "\n"
+
+    def show_summary(self, cancelled):
+        lines = self._report_lines(cancelled)
+        report = self._plain_text(lines)
+        has_errors = any(self.items.get(iid, {}).get("status") == ST_ERROR for iid, _, _ in self.jobs)
+        win = tk.Toplevel(self.root)
+        win.title("Protokoll – mit Fehlern" if has_errors else "Protokoll")
+        win.transient(self.root)
+
+        buttons = tk.Frame(win)
+        buttons.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
+        frame = tk.Frame(win)
+        frame.pack(fill="both", expand=True, padx=12, pady=12)
+        text = tk.Text(frame, width=92, height=max(12, min(len(lines) + 1, 28)), wrap="word", font=FONT,
+                       relief="flat", bg="white", padx=14, pady=10, tabs=("3.2c",), spacing1=1, spacing3=1)
+        text.tag_configure("title", font=("Segoe UI", 13, "bold"), foreground=COLOR_TAB_ACTIVE)
+        text.tag_configure("muted", foreground="#6B7280")
+        text.tag_configure("label", foreground="#6B7280")
+        text.tag_configure("folder", font=("Segoe UI", 10, "bold"))
+        for status, color in STATUS_COLOR.items():
+            text.tag_configure(status, foreground=color)
+        text.tag_configure(ST_ERROR, foreground=STATUS_COLOR[ST_ERROR], font=("Segoe UI", 10, "bold"))
+        for line in lines:
+            for part, style in line:
+                text.insert("end", part + ("\t" if style == "label" else ""), style or ())
+            text.insert("end", "\n")
+        text.config(state="disabled")
+        scroll = ttk.Scrollbar(frame, command=text.yview)
+        text.config(yscrollcommand=scroll.set)
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        targets = [target for iid, _, target in self.jobs
+                   if self.items.get(iid, {}).get("status") in (ST_OK, ST_NOTE)]
+        if targets:
+            folder = os.path.dirname(targets[0])
+            tk.Button(buttons, text="Zielordner öffnen", font=FONT,
+                      command=lambda: core.open_folder(folder)).pack(side="left", padx=(0, 6))
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(report)
+            self.status_var.set("Protokoll in die Zwischenablage kopiert.")
+
+        def save():
+            started = self.run_info["started"]
+            path = filedialog.asksaveasfilename(parent=win, title="Protokoll speichern", defaultextension=".txt",
+                                                initialfile=f"PDF-Tools-Protokoll_{started:%y%m%d_%H%M}.txt",
+                                                filetypes=[("Textdatei", "*.txt")])
+            if path:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(report)
+
+        tk.Button(buttons, text="Kopieren", font=FONT, command=copy).pack(side="left", padx=(0, 6))
+        tk.Button(buttons, text="Speichern …", font=FONT, command=save).pack(side="left")
+        tk.Button(buttons, text="Schließen", font=FONT, width=10, command=win.destroy).pack(side="right")
+        _place_near(win, self.root)
+
+    # ---- Extras --------------------------------------------------------
+    def toggle_sendto(self):
+        try:
+            if self.sendto_var.get():
+                core.create_sendto_shortcut()
+                messagebox.showinfo("„Senden an“",
+                                    "Eingerichtet. Im Explorer: Dateien oder Ordner markieren, Rechtsklick → "
+                                    f"„Senden an“ → „{APP_NAME}“.\n\n"
+                                    "Unter Windows 11 steht „Senden an“ unter „Weitere Optionen anzeigen“.")
+            else:
+                core.remove_sendto_shortcut()
+        except Exception as exc:
+            self.sendto_var.set(not self.sendto_var.get())
+            messagebox.showerror("„Senden an“", core.friendly_error(exc))
+
+    def show_info(self):
+        def status(value, yes="gefunden", no="nicht gefunden"):
+            return "nicht prüfbar" if value is None else (yes if value else no)
+
+        gs = core.find_ghostscript()
+        sendto = core.sendto_shortcut_path()
+        sections = [
+            ("Funktionen", [
+                "PDF aus Word erzeugen: getaggtes PDF/A mit Lesezeichen, Word läuft unsichtbar",
+                "vorher auf Wunsch Kommentare löschen und Änderungen annehmen, "
+                "sonst Rückfrage bei Dokumenten mit Kommentaren",
+                "Autor im PDF übernehmen, entfernen oder festlegen",
+                "Metadaten aus PDF entfernen (Lesezeichen, Links und Tags bleiben)",
+                "PDF in PDF/A-1b umwandeln (Blista, mit Ghostscript)",
+                "Wasserzeichen mit frei wählbarem Text",
+                "speichern im Ordner der Originaldatei, in einem Unterordner oder in einem anderen Ordner",
+            ]),
+            ("Bedienung", [
+                "Dateien oder Ordner ins Fenster ziehen, auf die EXE ziehen oder über die Buttons hinzufügen",
+                "Explorer: Rechtsklick → „Senden an“ → PDF-Tools (einrichten unter Extras)",
+                "der gewählte Reiter bestimmt, welche Dateien aus der Liste verarbeitet werden",
+                "Doppelklick auf eine Datei zeigt Ziel, Status und Fehlermeldung",
+                "Originale bleiben bei Fehlern immer unverändert",
+            ]),
+            ("Systemstatus", [
+                f"Microsoft Word: {status(core.word_installed())}",
+                f"Ghostscript (für Blista): {gs or 'nicht gefunden'}",
+                f"Drag & Drop: {self.dnd_mode}",
+                f"„Senden an“: {status(bool(sendto and os.path.exists(sendto)) if sendto else None, 'eingerichtet', 'nicht eingerichtet')}",
+                f"Läuft als Administrator: {'ja' if core.is_admin() else 'nein'}",
+                f"Einstellungen: {core.SETTINGS_FILE}",
+            ]),
+            ("Über", [
+                "Erstellt von Sebastian Buch, Kontakt: buc@hems.de",
+                "Lizenz: GNU General Public License v3",
+                "Icon: icon-icons.com (Online-Learning-Paket)",
+            ]),
+        ]
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Über {APP_NAME}")
+        win.transient(self.root)
+        win.resizable(False, False)
+        body = tk.Frame(win, padx=18, pady=14)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text=f"{APP_NAME} {VERSION}", font=("Segoe UI", 15, "bold"),
+                 fg=COLOR_TAB_ACTIVE).pack(anchor="w")
+        tk.Label(body, text="Word-Dateien in PDF umwandeln und PDF nachbearbeiten",
+                 font=FONT, fg="#4B5563").pack(anchor="w", pady=(0, 6))
+        for title, lines in sections:
+            tk.Label(body, text=title, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(8, 2))
+            for line in lines:
+                tk.Label(body, text="• " + line, font=FONT_SMALL, justify="left", wraplength=520,
+                         anchor="w").pack(anchor="w", padx=(8, 0))
+        buttons = tk.Frame(win, padx=18, pady=12)
+        buttons.pack(fill="x")
+        tk.Button(buttons, text="Einstellungsordner öffnen", font=FONT,
+                  command=self._open_settings_folder).pack(side="left")
+        tk.Button(buttons, text="Schließen", font=FONT, width=10, command=win.destroy).pack(side="right")
+        _place_near(win, self.root)
+
+    def _open_settings_folder(self):
+        folder = os.path.dirname(core.SETTINGS_FILE)
+        os.makedirs(folder, exist_ok=True)
+        core.open_folder(folder)
 
 
-def show_info():
-    messagebox.showinfo(
-        "Über das Tool",
-        "PDF-Tools v2.2\n\n"
-        "Beschreibung: \n"
-        "- erstellt PDF aus Word-Dateien mittels COM-Schnittstelle\n"
-        "- entfernt Metadaten aus bestehenden PDF\n"
-        "- wandelt PDF ins Format PDF/A-1a mittels Ghostscript um (Blista)\n\n"
-        "Erstellt von Sebastian Buch\n"
-        "Kontakt: buc@hems.de"
-    )
+def main():
+    root = tk.Tk()
+    app = App(root)
+    if len(sys.argv) > 1:  # Ziehen auf die EXE oder „Senden an“
+        app.add_paths(sys.argv[1:])
+    root.mainloop()
 
-# Create the main window
-root = Tk()
-root.grid_columnconfigure(1, weight=1)
-root.iconbitmap(resource_path("PDFTools.ico"))
 
-# Set the window title
-root.title("PDF-Tools v2.2")
-
-# Make the window not resizeable
-root.resizable(0, 0)
-
-# Menu bar with Info
-menubar = Menu(root)
-root.config(menu=menubar)
-
-help_menu = Menu(menubar, tearoff=0)
-help_menu.add_command(label="Info", command=show_info)
-menubar.add_cascade(label="About", menu=help_menu)
-# -------------------------------
-
-# Place image
-pimage = PhotoImage(file=resource_path("hla.png"))
-label1 = Label(root, image=pimage)
-label1.image = pimage
-label1.grid(row=0, column=0, sticky=N, columnspan=2, pady=(0,10))
-
-# PDF Creation Frame
-create_frame = Frame(root, relief="ridge", bd=2, bg="#FFFFFF")
-create_frame.grid(row=1, column=0, columnspan=2, padx=10, pady=5, sticky="ew")
-create_frame.grid_columnconfigure(1, weight=1)
-
-# Frame title
-create_title = Label(create_frame, text="PDF aus Word erstellen", font=("Helvetica", 12, "bold"), bg="#FFFFFF")
-create_title.grid(row=0, column=0, columnspan=2, pady=(10,10))
-
-# Check if Revisionmode should be disabled and all changes accepted.
-disable_track_changes_var = BooleanVar()
-disable_track_changes_cb = Checkbutton(create_frame, text="Kommentare löschen,\nNachverfolgung beenden\nund Änderungen annehmen", 
-                                    variable=disable_track_changes_var, font=("Helvetica", 10), bg="#FFFFFF")
-disable_track_changes_cb.grid(row=1, column=0, columnspan=2, padx=10, pady=5)
-
-format_frame = Frame(create_frame, bg="#FFFFFF")
-format_frame.grid(row=2, column=0, columnspan=2, pady=5)
-
-# Add a button to start converting the docx
-convert_button = Button(create_frame, text="PDF aus Word erzeugen", width=25, 
-                       command=lambda: select_docx_files(convert_button, meta_button, disable_track_changes_var), 
-                       font=("Helvetica", 12), bg="#2563EB", fg="white", relief="raised", bd=2)
-convert_button.grid(row=3, column=0, columnspan=2, padx=10, pady=(0,15))
-
-# Separator
-separator_frame = Frame(root, height=20)
-separator_frame.grid(row=2, column=0, columnspan=2, pady=15)
-canvas = Canvas(separator_frame, height=2, bg="white", highlightthickness=0)
-canvas.pack(fill="x", padx=20)
-canvas.create_line(0, 1, 400, 1, fill="#cccccc", width=2) 
-
-# PDF Processing Frame
-process_frame = Frame(root, relief="ridge", bd=2, bg="#FFFFFF")
-process_frame.grid(row=3, column=0, columnspan=2, padx=10, pady=5, sticky="ew")
-process_frame.grid_columnconfigure(1, weight=1)
-
-# Frame title
-process_title = Label(process_frame, text="PDF bearbeiten", font=("Helvetica", 12, "bold"), bg="#FFFFFF")
-process_title.grid(row=0, column=0, columnspan=2, pady=(10,5))
-
-pdf_mode_frame = Frame(process_frame, bg="#FFFFFF")
-pdf_format_var = StringVar(value="Metadaten entfernen")
-pdf_format_label = Label(pdf_mode_frame, text="Bearbeitungsmodus:", font=("Helvetica", 11), bg="#FFFFFF")
-pdf_format_label.pack(side="left", padx=(0,5))
-
-pdf_format_menu = OptionMenu(pdf_mode_frame, pdf_format_var, "Metadaten entfernen", "Blista")
-pdf_format_menu.config(font=("Helvetica", 11), width=18, bg="white")
-pdf_format_menu.pack(side="left")
-pdf_mode_frame.grid(row=1, column=0, columnspan=2, pady=(0,10))
-
-meta_button = Button(process_frame, text="PDF bearbeiten", width=25,
-                    command=lambda: pdf_edit(meta_button, pdf_format_var),
-                    font=("Helvetica", 12), bg="#1E40AF", fg="white", relief="raised", bd=2)
-meta_button.grid(row=2, column=0, columnspan=2, padx=10, pady=(0,15))
-
-# Run the Tkinter event loop
-root.mainloop()
+if __name__ == "__main__":
+    main()

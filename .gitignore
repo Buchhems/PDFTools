@@ -29,6 +29,8 @@ MANIFEST
 #  before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+# Ausnahme: die Build-Konfiguration wird für den automatischen EXE-Bau gebraucht
+!PDF-Tools.spec
 
 # Installer logs
 debug.log
@@ -131,3 +133,7 @@ cython_debug/
 
 # VS Code settings
 .vscode/
+
+# PDF-Tools: Sicherungen und temporäre Dateien
+*.bak
+pdftools_tmp_*.pdf
