@@ -403,16 +403,61 @@ def open_folder(path: str) -> None:
 
 METADATA_KEYS = ("/Metadata", "/PieceInfo")
 
+# Minimaler XMP-Block: enthält nur die PDF/A-Angabe, keine persönlichen Daten.
+# Ohne ihn wäre eine PDF/A-Datei nach dem Bereinigen kein PDF/A mehr.
+PDFA_XMP_TEMPLATE = (
+    '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
+    ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+    '  <rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">\n'
+    '   <pdfaid:part>{part}</pdfaid:part>\n'
+    '   <pdfaid:conformance>{conformance}</pdfaid:conformance>\n'
+    '  </rdf:Description>\n'
+    ' </rdf:RDF>\n'
+    '</x:xmpmeta>\n'
+    '<?xpacket end="w"?>'
+)
+
+
+def pdfa_level(reader: PdfReader):
+    """Liest PDF/A-Teil und -Stufe aus den XMP-Metadaten, z. B. ("1", "B"), sonst None."""
+    metadata = _catalog(reader).get("/Metadata")
+    if metadata is None:
+        return None
+    try:
+        xmp = metadata.get_object().get_data().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    values = {}
+    for key in ("part", "conformance"):
+        # Element- (<pdfaid:part>1</pdfaid:part>) oder Attributform (pdfaid:part="1")
+        m = (re.search(rf"<pdfaid:{key}>\s*([^<\s]+)\s*</pdfaid:{key}>", xmp)
+             or re.search(rf"pdfaid:{key}\s*=\s*[\"']([^\"']+)[\"']", xmp))
+        if m:
+            values[key] = m.group(1).strip()
+    if "part" not in values:
+        return None
+    return values["part"], values.get("conformance", "B").upper()
+
+
+def _minimal_pdfa_xmp(writer: PdfWriter, part: str, conformance: str):
+    stream = DecodedStreamObject()
+    # unkomprimiert: PDF/A-1 erlaubt beim Metadaten-Stream keinen Filter
+    stream.set_data(PDFA_XMP_TEMPLATE.format(part=part, conformance=conformance).encode("utf-8"))
+    stream[NameObject("/Type")] = NameObject("/Metadata")
+    stream[NameObject("/Subtype")] = NameObject("/XML")
+    return writer._add_object(stream)
+
 
 def strip_metadata(source: str, target: str) -> list:
     """Entfernt Dokumentinfo, XMP-Metadaten und Anwendungsdaten.
 
     Lesezeichen, Tags (Barrierefreiheit), Formulare und Links bleiben erhalten.
+    Bei PDF/A-Dateien bleibt nur die PDF/A-Angabe stehen, damit die Datei PDF/A bleibt.
     """
     reader = open_pdf(source)
     notes = []
-    if is_pdfa(reader):
-        notes.append("PDF/A-Kennung entfernt: die Datei ist danach kein PDF/A mehr.")
+    level = pdfa_level(reader)
 
     writer = PdfWriter(clone_from=reader)
     writer.metadata = None  # entfernt /Info inkl. Producer, Autor, Titel ...
@@ -424,6 +469,8 @@ def strip_metadata(source: str, target: str) -> list:
         for key in METADATA_KEYS:
             if key in page:
                 del page[NameObject(key)]
+    if level:
+        root[NameObject("/Metadata")] = _minimal_pdfa_xmp(writer, *level)
 
     # Gelöschte Objekte (z. B. der XMP-Stream) stünden sonst weiterhin verwaist in der Datei
     try:
@@ -664,29 +711,37 @@ class PdfaConverter:
             tail = "\n".join(output.strip().splitlines()[-15:])
             raise ToolError(f"Ghostscript-Fehler (Code {proc.returncode}):\n{tail}")
 
-        warnings = []
-        for line in output.splitlines():
-            line = line.strip()
-            if ("PDF/A" in line or "PDFA" in line) and line not in warnings:
-                warnings.append(line)
-        if warnings:
-            return ["Ghostscript hat nicht PDF/A-konforme Elemente angepasst oder entfernt:\n  "
-                    + "\n  ".join(warnings[:5])]
+        # Ghostscripts PDF/A-Meldungen sind nur Details zur Anpassung; ob das Ergebnis
+        # gültig ist, prüft convert() selbst. Sie werden für Fehlermeldungen aufgehoben.
+        self.last_details = [line.strip() for line in output.splitlines()
+                             if "PDF/A" in line or "PDFA" in line][:5]
         return []
 
     def convert(self, source: str, target: str) -> list:
-        source_tagged = has_tags(open_pdf(source))
-        notes = self.run_ghostscript(source, target)
+        """Blista-Modus, je Datei entschieden – ohne die Barrierefreiheit zu opfern:
+
+        - schon PDF/A (z. B. aus dem Word-Export): unverändert übernehmen, Tags bleiben
+        - mit Tags, aber kein PDF/A: nicht anfassen, Ghostscript würde die Tags zerstören
+        - ohne Tags: mit Ghostscript in PDF/A-1b umwandeln
+        """
+        reader = open_pdf(source)
+        if is_pdfa(reader) and "/OutputIntents" in _catalog(reader):
+            shutil.copyfile(source, target)
+            return []
+        if has_tags(reader):
+            raise SkipFile("Nicht umgewandelt, damit die Datei barrierefrei bleibt "
+                           "(die Umwandlung würde die Tags entfernen). "
+                           "Bitte das Word-Original mit „PDF aus Word erzeugen“ umwandeln – "
+                           "das ergibt PDF/A mit Tags.")
+        self.last_details = []
+        self.run_ghostscript(source, target)
         result = PdfReader(target)
         # Ghostscript fällt in manchen Fällen still auf normales PDF zurück
         if not (is_pdfa(result) and "/OutputIntents" in _catalog(result)):
-            details = "\n".join(notes) or "keine Details"
+            details = "\n".join(self.last_details) or "keine Details"
             raise ToolError("Ghostscript konnte keine gültige PDF/A-Datei erzeugen. "
                             f"Das Original bleibt unverändert.\n{details}")
-        if source_tagged and not has_tags(result):
-            notes.append("Die Tag-Struktur (Barrierefreiheit) ist bei der Umwandlung verloren gegangen. "
-                         "Für Word-Dokumente ist der direkte PDF-Export aus Word die bessere Wahl.")
-        return notes
+        return []
 
 
 # --------------------------------------------------------------------------
@@ -764,17 +819,35 @@ def strip_review_marks(doc) -> None:
         doc.DeleteAllComments()  # eine Schleife würde jeden zweiten Kommentar überspringen
 
 
-def _dispatch(obj, attribute):
-    if hasattr(obj, attribute):
-        return obj
-    return comtypes.client.dynamic.Dispatch(obj)
+_DISPATCH_METHOD = 1
+_DISPATCH_PROPERTYGET = 2
+_DISPATCH_PROPERTYPUT = 4
+
+
+def _raw_idispatch(obj):
+    """Liefert den rohen IDispatch-Zeiger, auch wenn obj ein comtypes-Wrapper ist."""
+    from comtypes.automation import IDispatch
+    raw = obj.__dict__.get("_comobj", obj) if hasattr(obj, "__dict__") else obj
+    return raw.QueryInterface(IDispatch)
+
+
+def _invoke(obj, name: str, *args, invkind: int):
+    """Spätgebundener Aufruf direkt über GetIDsOfNames/Invoke.
+
+    Die DocumentProperty-Objekte von Office liefern Typinformationen, mit denen
+    comtypes' lazybind-Wrapper 'Value' nicht auflösen kann (AttributeError: Value).
+    Der direkte Weg über IDispatch funktioniert dagegen zuverlässig.
+    """
+    disp = _raw_idispatch(obj)
+    dispid = disp.GetIDsOfNames(name)[0]
+    return disp.Invoke(dispid, *args, _invkind=invkind)
 
 
 def set_word_author(doc, value: str) -> None:
     """Setzt den Autor nur im geöffneten Dokument (es wird nicht gespeichert)."""
-    props = _dispatch(doc.BuiltInDocumentProperties, "Item")
-    prop = _dispatch(props.Item("Author"), "Value")
-    prop.Value = value
+    props = doc.BuiltInDocumentProperties
+    prop = _invoke(props, "Item", "Author", invkind=_DISPATCH_METHOD | _DISPATCH_PROPERTYGET)
+    _invoke(prop, "Value", value, invkind=_DISPATCH_PROPERTYPUT)
 
 
 @dataclass
@@ -910,6 +983,8 @@ def run_pdf_batch(jobs, opts: PdfOptions, ctx) -> None:
             try:
                 notes = run_steps(source, target, steps)
                 ctx.finished(index, ST_NOTE if notes else ST_OK, "\n".join(notes))
+            except SkipFile as exc:
+                ctx.finished(index, ST_SKIP, str(exc))
             except Exception as exc:
                 ctx.finished(index, ST_ERROR, friendly_error(exc))
     finally:

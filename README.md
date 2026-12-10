@@ -31,7 +31,7 @@ Unter **Hilfe → Über PDF-Tools** zeigt ein Systemstatus, ob Word und Ghostscr
 
 **PDF bearbeiten**
 - **Metadaten entfernen:** löscht Autor, verwendete Software, Datumsangaben und weitere versteckte Angaben. Lesezeichen, Links und Barrierefreiheit bleiben erhalten.
-- **Blista (PDF/A-1b):** wandelt PDF in das Archivformat PDF/A um. Das Ergebnis wird geprüft; klappt die Umwandlung nicht, bleibt das Original unverändert.
+- **Blista (PDF/A-1b):** sorgt für das Archivformat PDF/A, ohne die Barrierefreiheit zu opfern. Dateien, die schon PDF/A sind (z. B. aus „PDF aus Word erzeugen“), werden unverändert übernommen. Dateien mit Tags, aber ohne PDF/A, werden übersprungen, weil Ghostscript die Tags entfernen würde. Nur Dateien ohne Tags werden mit Ghostscript umgewandelt; das Ergebnis wird geprüft, klappt es nicht, bleibt das Original unverändert.
 - **Wasserzeichen:** setzt einen frei wählbaren Text hellgrau und schräg hinter den Seiteninhalt, z. B. „PRÜFLESUNG HMKB“. Funktioniert auch beim Erzeugen aus Word.
 
 ---
@@ -69,7 +69,7 @@ Alle Einstellungen werden beim Beenden gespeichert und beim nächsten Start wied
 - ❗ **Word muss beim Erzeugen geschlossen sein.** Ist Word geöffnet, fragt das Programm nach. Word wird nur beendet, wenn Sie das ausdrücklich bestätigen; ungespeicherte Dokumente vorher sichern.
 - 🛡️ **Originale sind sicher:** Jede Datei wird erst vollständig erzeugt und ersetzt dann gegebenenfalls das Ziel. Bei einem Fehler bleibt alles, wie es war.
 - 📝 **Überschreiben:** Im Reiter „PDF bearbeiten“ wird das Original nur ersetzt, wenn der Namenszusatz leer ist und im Ordner der Originaldatei gespeichert wird. Vor dem Überschreiben vorhandener Dateien fragt das Programm nach.
-- ♿ **Barrierefreiheit:** Für Word-Dokumente ist „PDF aus Word erzeugen“ besser als der Blista-Modus, denn Word erzeugt bereits PDF/A mit Tags. Die Umwandlung mit Ghostscript entfernt die Tags in der Regel; das Programm weist dann darauf hin. Prüfen lässt sich PDF/A z. B. mit [veraPDF](https://verapdf.org/).
+- ♿ **Barrierefreiheit:** Für Word-Dokumente ist „PDF aus Word erzeugen“ besser als der Blista-Modus, denn Word erzeugt bereits PDF/A mit Tags. Der Blista-Modus wandelt deshalb getaggte PDF nie mit Ghostscript um, sondern übernimmt sie (wenn schon PDF/A) oder überspringt sie. Prüfen lässt sich PDF/A z. B. mit [veraPDF](https://verapdf.org/).
 - 🗂️ **Ordner mit Unterordnern:** Der eingestellte Zielunterordner und bereits erzeugte Dateien (mit Namenszusatz) werden ausgelassen, damit nichts doppelt verarbeitet wird.
 - 🔐 Passwortgeschützte PDF werden nicht verändert.
 - Benutzung auf eigene Gefahr. Keine Haftung für Datenverlust oder fehlerhafte Konvertierungen.

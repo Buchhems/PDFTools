@@ -624,8 +624,8 @@ class App:
         hints = {
             core.MODE_STRIP: "Entfernt Autor, Software, Datumsangaben und XMP-Metadaten. "
                              "Lesezeichen, Links und Tags bleiben erhalten.",
-            MODE_BLISTA: "Wandelt in PDF/A-1b um (Ghostscript erforderlich). Für Word-Dokumente ist "
-                         "der Word-Export besser geeignet: er erzeugt bereits PDF/A mit Tags.",
+            MODE_BLISTA: "Macht PDF/A-1b (Ghostscript erforderlich), ohne die Barrierefreiheit zu opfern: "
+                         "PDF/A bleibt unverändert, Dateien mit Tags werden übersprungen.",
             MODE_NONE: "Fügt nur das Wasserzeichen hinzu (unten unter „Ausgabe“ einschalten).",
         }
         self.mode_hint.config(text=hints.get(self.mode_var.get(), ""))
