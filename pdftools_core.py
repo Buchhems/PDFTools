@@ -16,8 +16,10 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import date
 from glob import glob
+from xml.sax.saxutils import escape as xml_escape
 
 import psutil
+
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 from pypdf.generic import ArrayObject, DecodedStreamObject, IndirectObject, NameObject
@@ -403,20 +405,25 @@ def open_folder(path: str) -> None:
 
 METADATA_KEYS = ("/Metadata", "/PieceInfo")
 
-# Minimaler XMP-Block: enthält nur die PDF/A-Angabe, keine persönlichen Daten.
+# Minimaler XMP-Block: enthält nur die PDF/A-Angabe und ggf. den festgelegten Autor.
 # Ohne ihn wäre eine PDF/A-Datei nach dem Bereinigen kein PDF/A mehr.
-PDFA_XMP_TEMPLATE = (
+XMP_HEAD = (
     '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
     '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
     ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+)
+XMP_PDFA = (
     '  <rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">\n'
     '   <pdfaid:part>{part}</pdfaid:part>\n'
     '   <pdfaid:conformance>{conformance}</pdfaid:conformance>\n'
     '  </rdf:Description>\n'
-    ' </rdf:RDF>\n'
-    '</x:xmpmeta>\n'
-    '<?xpacket end="w"?>'
 )
+XMP_AUTHOR = (
+    '  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
+    '   <dc:creator><rdf:Seq><rdf:li>{author}</rdf:li></rdf:Seq></dc:creator>\n'
+    '  </rdf:Description>\n'
+)
+XMP_TAIL = ' </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end="w"?>'
 
 
 def pdfa_level(reader: PdfReader):
@@ -440,20 +447,28 @@ def pdfa_level(reader: PdfReader):
     return values["part"], values.get("conformance", "B").upper()
 
 
-def _minimal_pdfa_xmp(writer: PdfWriter, part: str, conformance: str):
+def _minimal_xmp(writer: PdfWriter, level=None, author: str = ""):
+    xmp = XMP_HEAD
+    if level:
+        xmp += XMP_PDFA.format(part=level[0], conformance=level[1])
+    if author:
+        xmp += XMP_AUTHOR.format(author=xml_escape(author))
+    xmp += XMP_TAIL
     stream = DecodedStreamObject()
     # unkomprimiert: PDF/A-1 erlaubt beim Metadaten-Stream keinen Filter
-    stream.set_data(PDFA_XMP_TEMPLATE.format(part=part, conformance=conformance).encode("utf-8"))
+    stream.set_data(xmp.encode("utf-8"))
     stream[NameObject("/Type")] = NameObject("/Metadata")
     stream[NameObject("/Subtype")] = NameObject("/XML")
     return writer._add_object(stream)
 
 
-def strip_metadata(source: str, target: str) -> list:
-    """Entfernt Dokumentinfo, XMP-Metadaten und Anwendungsdaten.
+def strip_metadata(source: str, target: str, author: str = "") -> list:
+    """Entfernt Dokumentinfo (Titel, Autor, Thema, Stichwörter, Anwendung, PDF-Produzent ...),
+    XMP-Metadaten und Anwendungsdaten.
 
     Lesezeichen, Tags (Barrierefreiheit), Formulare und Links bleiben erhalten.
     Bei PDF/A-Dateien bleibt nur die PDF/A-Angabe stehen, damit die Datei PDF/A bleibt.
+    Ist author angegeben, wird er als einzige Angabe (in /Info und XMP) eingetragen.
     """
     reader = open_pdf(source)
     notes = []
@@ -469,8 +484,10 @@ def strip_metadata(source: str, target: str) -> list:
         for key in METADATA_KEYS:
             if key in page:
                 del page[NameObject(key)]
-    if level:
-        root[NameObject("/Metadata")] = _minimal_pdfa_xmp(writer, *level)
+    if author:
+        writer.metadata = {"/Author": author}
+    if level or author:
+        root[NameObject("/Metadata")] = _minimal_xmp(writer, level, author)
 
     # Gelöschte Objekte (z. B. der XMP-Stream) stünden sonst weiterhin verwaist in der Datei
     try:
@@ -913,6 +930,15 @@ def export_docx(word, source: str, target: str, opts: WordOptions, watermark, as
             )
             if watermark:
                 add_watermark_in_place(tmp, watermark)
+            if opts.props_mode != PROPS_KEEP:
+                # Word schreibt Titel, Stichwörter, Anwendung und Produzent immer ins PDF
+                cleaned = tmp + ".clean"
+                try:
+                    strip_metadata(tmp, cleaned, author)
+                    os.replace(cleaned, tmp)
+                finally:
+                    if os.path.exists(cleaned):
+                        os.remove(cleaned)
 
         write_atomically(target, produce)
     finally:

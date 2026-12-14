@@ -213,6 +213,11 @@ class BatchContext:
 # Hauptfenster
 # --------------------------------------------------------------------------
 
+# Mindestzahl sichtbarer Zeilen in der Dateiliste (bestimmt die Mindesthöhe des Fensters)
+MIN_LIST_ROWS = 2
+DEFAULT_LIST_ROWS = 8
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -227,6 +232,7 @@ class App:
         self.dnd_mode = "nicht verfügbar"
         self._build_ui()
         self._load_into_ui()
+        self._apply_minsize()
         self._setup_drop()
 
     # ---- Aufbau --------------------------------------------------------
@@ -395,7 +401,8 @@ class App:
         list_frame = tk.Frame(frame)
         list_frame.pack(fill="both", expand=True, padx=6, pady=(4, 0))
         columns = ("name", "kind", "status", "folder")
-        self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=8, selectmode="extended")
+        self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=MIN_LIST_ROWS,
+                                 selectmode="extended")
         for col, text, width, stretch in (("name", "Datei", 190, True), ("kind", "Art", 50, False),
                                           ("status", "Status", 105, False), ("folder", "Ordner", 160, True)):
             self.tree.heading(col, text=text)
@@ -420,6 +427,9 @@ class App:
                                                      "oder hier klicken, um Dateien auszuwählen",
                                     font=("Segoe UI", 11), fg="#9CA3AF", bg="white", cursor="hand2")
         self.placeholder.bind("<Button-1>", lambda e: self.add_files_dialog())
+        # Beim ersten Anzeigen/Größenändern neu ausrichten (vorher lässt sich der Kopf nicht messen)
+        self.tree.bind("<Configure>", lambda e: self.placeholder.winfo_manager() and self._place_placeholder(),
+                       add="+")
 
         self.context_menu = tk.Menu(self.root, tearoff=0)
         self.context_menu.add_command(label="Original öffnen", command=lambda: self._open_selected("path"))
@@ -465,7 +475,8 @@ class App:
         props_menu = self._combobox(word, self.props_var, core.PROPS_MODES, 20)
         props_menu.grid(row=2, column=1, sticky="w", padx=6, pady=(8, 0))
         ToolTip(props_menu, "Welcher Autor in den Dokumenteigenschaften des PDF steht. "
-                            "Der Titel bleibt immer erhalten, Screenreader lesen ihn vor.")
+                            "Bei „Entfernen“ und „Festlegen“ werden auch Titel, Thema, Stichwörter, "
+                            "Anwendung und PDF-Produzent entfernt.")
         self.author_var = tk.StringVar()
         self.author_entry = tk.Entry(word, textvariable=self.author_var, font=FONT, width=24)
         self.author_entry.grid(row=2, column=2, sticky="we", pady=(8, 0))
@@ -543,12 +554,48 @@ class App:
         if enabled:
             self._refresh_view()  # abhängige Felder wieder richtig (de)aktivieren
 
+    def _apply_minsize(self):
+        """Mindestgröße so setzen, dass die Dateiliste immer mindestens MIN_LIST_ROWS Zeilen zeigt."""
+        root = self.root
+        root.update_idletasks()
+        min_w, min_h = max(560, root.winfo_reqwidth()), root.winfo_reqheight()
+        root.minsize(min_w, min_h)
+        try:
+            if root.state() == "normal" and root.winfo_height() > 1 and root.winfo_height() < min_h:
+                root.geometry(f"{max(root.winfo_width(), min_w)}x{min_h}")
+        except tk.TclError:
+            pass
+
+    def _heading_height(self):
+        """Höhe der Spaltenköpfe der Dateiliste in Pixeln (gemessen, da abhängig von Schrift/DPI)."""
+        self.tree.update_idletasks()
+        top = None
+        for y in range(0, 120):
+            region = self.tree.identify_region(20, y)
+            if region == "heading":
+                top = y
+            elif top is not None:
+                return y
+        return 26
+
+    def _place_placeholder(self):
+        """Hinweis in der leeren Liste unterhalb der Spaltenköpfe, damit diese sichtbar bleiben."""
+        header = self._heading_height()
+        self.placeholder.place(in_=self.tree, x=1, y=header, relwidth=1, width=-2,
+                               relheight=1, height=-header - 1)
+
     def _restore_geometry(self):
         geometry = self.settings.get("geometry", "")
         match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", geometry)
+        self.root.update_idletasks()
+        min_h = self.root.winfo_reqheight()
         if not match:
+            # Standardgröße: Platz für DEFAULT_LIST_ROWS Zeilen in der Dateiliste
+            extra = (DEFAULT_LIST_ROWS - MIN_LIST_ROWS) * 22
+            self.root.geometry(f"{max(560, self.root.winfo_reqwidth())}x{min_h + extra}")
             return
         width, height, x, y = map(int, match.groups())
+        height = max(height, min_h)
         # nur übernehmen, wenn das Fenster sichtbar auf dem Bildschirm liegt (z. B. Monitor abgesteckt)
         if 0 <= x < self.root.winfo_screenwidth() - 100 and 0 <= y < self.root.winfo_screenheight() - 100:
             self.root.geometry(f"{width}x{height}+{x}+{y}")
@@ -669,7 +716,7 @@ class App:
         if self.items:
             self.placeholder.place_forget()
         else:
-            self.placeholder.place(relx=0.5, rely=0.5, anchor="center")
+            self._place_placeholder()
         self._update_suffix_preview()
         if count == 0 and self.items:
             text = ("Keine Word-Dateien in der Liste" if self.current_tab() == TAB_WORD
@@ -1070,7 +1117,7 @@ class App:
             key = (os.path.dirname(source), os.path.dirname(target))
             groups.setdefault(key, []).append((iid, source))
         for (source_dir, target_dir), entries in groups.items():
-            lines += [[], [("─" * 60, "muted")]]
+            lines += [[], [("─" * 60, "rule")]]
             if core.same_path(source_dir, target_dir):
                 lines.append([("Ordner", "label"), (source_dir, "folder")])
             else:
@@ -1114,11 +1161,24 @@ class App:
         for status, color in STATUS_COLOR.items():
             text.tag_configure(status, foreground=color)
         text.tag_configure(ST_ERROR, foreground=STATUS_COLOR[ST_ERROR], font=("Segoe UI", 10, "bold"))
+        rules = []
         for line in lines:
             for part, style in line:
-                text.insert("end", part + ("\t" if style == "label" else ""), style or ())
+                if style == "rule":
+                    # Trennlinie als schmaler Rahmen, der sich der Breite des Textfelds anpasst
+                    rule = tk.Frame(text, height=1, bg="#9CA3AF", width=10)
+                    text.window_create("end", window=rule)
+                    rules.append(rule)
+                else:
+                    text.insert("end", part + ("\t" if style == "label" else ""), style or ())
             text.insert("end", "\n")
         text.config(state="disabled")
+
+        def fit_rules(event):
+            width = max(10, event.width - 2 * 14 - 8)  # abzüglich Innenabstand des Textfelds
+            for rule in rules:
+                rule.config(width=width)
+        text.bind("<Configure>", fit_rules, add="+")
         scroll = ttk.Scrollbar(frame, command=text.yview)
         text.config(yscrollcommand=scroll.set)
         text.pack(side="left", fill="both", expand=True)

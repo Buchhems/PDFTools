@@ -26,7 +26,7 @@ Unter **Hilfe → Über PDF-Tools** zeigt ein Systemstatus, ob Word und Ghostscr
 **PDF aus Word erzeugen**
 - Erzeugt vorlagengetreue PDF direkt mit Word, barrierearm (mit Tags), im Archivformat PDF/A und mit Lesezeichen aus den Überschriften.
 - Entfernt auf Wunsch vorher Kommentare und nimmt nachverfolgte Änderungen an. Ist das ausgeschaltet und ein Dokument enthält Kommentare, fragt das Programm nach, damit nichts versehentlich im PDF landet.
-- Legt fest, welcher Autor im PDF steht: aus Word übernehmen, entfernen oder einen festen Namen eintragen.
+- Legt fest, welcher Autor im PDF steht: aus Word übernehmen, entfernen oder einen festen Namen eintragen. Beim Entfernen oder Festlegen werden außerdem Titel, Thema, Stichwörter, Anwendung und PDF-Produzent aus dem PDF gelöscht.
 - Das Word-Dokument selbst bleibt unverändert.
 
 **PDF bearbeiten**
