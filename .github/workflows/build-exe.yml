@@ -28,7 +28,7 @@ jobs:
         run: pip install -r requirements.txt pyinstaller
 
       - name: Syntax prüfen
-        run: python -m py_compile PDFTools.py pdftools_core.py
+        run: python -m py_compile PDFTools.py pdftools_core.py updater.py
 
       - name: EXE bauen
         run: pyinstaller PDF-Tools.spec --noconfirm

@@ -62,6 +62,12 @@ Alle Einstellungen werden beim Beenden gespeichert und beim nächsten Start wied
 - **Tastenkürzel:** Strg+O Dateien, Strg+Umschalt+O Ordner, Strg+Enter Start, Entf entfernen, F1 Info.
 - Das **Protokoll** lässt sich kopieren oder als Textdatei speichern.
 
+### Updates
+
+Beim Start schaut das Programm (höchstens einmal am Tag) auf GitHub nach einer neuen Version. Gibt es eine, fragt es nach: **Jetzt aktualisieren**, **Später** oder **Diese Version überspringen**. Nach dem Download fragt es noch einmal, ob die neue Version die alte **ersetzen** soll (das Programm startet dann neu) oder ob **beide behalten** werden sollen (die neue liegt dann als z. B. `PDF-Tools_v3.4.exe` daneben). Ohne Internet passiert einfach nichts.
+
+Von Hand: **Hilfe → Nach Updates suchen …**. Abschalten: **Extras → Beim Start nach Updates suchen**.
+
 ---
 
 ## ⚠️ Gut zu wissen
@@ -93,12 +99,14 @@ Benötigt werden `comtypes`, `psutil`, `pypdf` und `fonttools` (für das Wasserz
   git tag v3.3
   git push origin v3.3
   ```
+  Vorher `VERSION` in `pdftools_core.py` auf dieselbe Nummer setzen: Die Update-Funktion vergleicht diese Nummer mit dem neuesten Release-Tag und lädt die EXE aus dem Release.
 - *Lokal:* `pip install pyinstaller` und `pyinstaller PDF-Tools.spec`. Die EXE liegt danach unter `dist\PDF-Tools.exe`.
 
 | Datei                              | Zweck                                                        |
 |------------------------------------|--------------------------------------------------------------|
 | `PDFTools.py`                      | Oberfläche (Tkinter)                                         |
 | `pdftools_core.py`                 | Verarbeitung: Word-Export, Metadaten, PDF/A, Wasserzeichen   |
+| `updater.py`                       | Update über GitHub-Releases                                  |
 | `PDF-Tools.spec`                   | Build-Konfiguration für PyInstaller                          |
 | `.github/workflows/build-exe.yml`  | Automatischer EXE-Bau auf GitHub                             |
 | `PDFTools.ico`, `hla.png`          | Icon und Logo                                                |

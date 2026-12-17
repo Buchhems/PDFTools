@@ -9,12 +9,14 @@ import queue
 import re
 import sys
 import threading
-from datetime import datetime
+import webbrowser
+from datetime import date, datetime
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import pdftools_core as core
+import updater
 from pdftools_core import (APP_NAME, VERSION, MODE_BLISTA, MODE_NONE, OUT_FIXED, OUT_SAME,
                            OUT_SUB, PROPS_SET, ST_ERROR, ST_NOTE, ST_OK, ST_RUN, ST_SKIP,
                            ST_WAIT, ToolError)
@@ -234,6 +236,11 @@ class App:
         self._load_into_ui()
         self._apply_minsize()
         self._setup_drop()
+        self._update_running = False
+        # Reste eines früheren Updates wegräumen; die alte EXE kann kurz noch gesperrt sein
+        for delay in (3000, 20000):
+            self.root.after(delay, updater.cleanup)
+        self.root.after(2500, self._auto_update_check)
 
     # ---- Aufbau --------------------------------------------------------
     def _build_ui(self):
@@ -363,9 +370,14 @@ class App:
         self.sendto_var = tk.BooleanVar(value=bool(path and os.path.exists(path)))
         extras.add_checkbutton(label="Im Explorer unter „Senden an“ anzeigen", variable=self.sendto_var,
                                command=self.toggle_sendto, state="normal" if path else "disabled")
+        self.update_check_var = tk.BooleanVar(value=self.settings["update_check"])
+        extras.add_checkbutton(label="Beim Start nach Updates suchen", variable=self.update_check_var,
+                               command=self.toggle_update_check)
         menubar.add_cascade(label="Extras", menu=extras)
 
         help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label="Nach Updates suchen …", command=self.check_updates_manual)
+        help_menu.add_separator()
         help_menu.add_command(label=f"Über {APP_NAME} …", accelerator="F1", command=self.show_info)
         menubar.add_cascade(label="Hilfe", menu=help_menu)
         self.root.config(menu=menubar)
@@ -627,6 +639,7 @@ class App:
             watermark_on=self.watermark_on.get(), watermark_text=self.watermark_text.get(),
             out_mode=self.out_mode.get(), subfolder=self.subfolder_var.get(),
             fixed_folder=self.fixed_var.get(), suffix=self.suffix_var.get(),
+            update_check=self.update_check_var.get(),
         )
         try:
             if self.root.state() == "normal":
@@ -1224,6 +1237,196 @@ class App:
         except Exception as exc:
             self.sendto_var.set(not self.sendto_var.get())
             messagebox.showerror("„Senden an“", core.friendly_error(exc))
+
+    # ---- Updates -------------------------------------------------------
+    # Ohne Internet passiert beim automatischen Prüfen einfach nichts; nur wer selbst
+    # „Nach Updates suchen“ wählt, bekommt einen freundlichen Hinweis.
+    def toggle_update_check(self):
+        self.settings["update_check"] = self.update_check_var.get()
+
+    def _auto_update_check(self):
+        if not self.settings["update_check"]:
+            return
+        if self.settings["update_last_check"] == date.today().isoformat():
+            return  # höchstens einmal am Tag, schont das Anfragelimit von GitHub
+        self._start_update_check(manual=False)
+
+    def check_updates_manual(self):
+        if not self._update_running:
+            self._start_update_check(manual=True)
+
+    def _start_update_check(self, manual):
+        self._update_running = True
+        result = {}
+
+        def work():
+            try:
+                result["info"] = updater.check(VERSION)
+            except updater.UpdateUnavailable as exc:
+                result["error"] = str(exc)
+            except Exception:  # ein Update-Problem darf das Programm nie stören
+                result["error"] = "Die Suche nach Updates ist fehlgeschlagen."
+            result["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        if manual:
+            self.root.config(cursor="watch")
+        self._poll_update_check(result, manual)
+
+    def _poll_update_check(self, result, manual):
+        if not result.get("done"):
+            self.root.after(150, self._poll_update_check, result, manual)
+            return
+        self._update_running = False
+        if manual:
+            self.root.config(cursor="")
+        if "error" in result:
+            if manual:
+                messagebox.showinfo("Nach Updates suchen", result["error"] +
+                                    f"\n\n{APP_NAME} lässt sich ganz normal weiter verwenden.")
+            return
+        self.settings["update_last_check"] = date.today().isoformat()
+        info = result.get("info")
+        if info is None:
+            if manual:
+                messagebox.showinfo("Nach Updates suchen",
+                                    f"Sie verwenden die neueste Version ({VERSION}).")
+            return
+        if not manual and info.version == self.settings["update_skip"]:
+            return
+        self._offer_update(info, manual)
+
+    def _offer_update(self, info, manual):
+        if self.ctx or self.root.grab_current() is not None:
+            # Verarbeitung läuft oder ein Dialog ist offen: später fragen
+            self.root.after(2000, self._offer_update, info, manual)
+            return
+        text = (f"Eine neue Version von {APP_NAME} ist verfügbar.\n\n"
+                f"Installiert: {VERSION}\nNeu: {info.version}")
+        notes = self._short_notes(info.notes)
+        if notes:
+            text += "\n\nNeu in dieser Version:\n" + notes
+        if updater.can_self_update():
+            choices = [("update", "Jetzt aktualisieren"), ("later", "Später")]
+        else:  # aus dem Quelltext gestartet: nur auf die Release-Seite verweisen
+            choices = [("page", "Release-Seite öffnen"), ("later", "Später")]
+        if not manual:
+            choices.append(("skip", "Diese Version überspringen"))
+        key, _ = ask_choice(self.root, "Update verfügbar", text, choices)
+        if key == "skip":
+            self.settings["update_skip"] = info.version
+        elif key == "page":
+            webbrowser.open(info.page)
+        elif key == "update":
+            self._download_update(info)
+
+    @staticmethod
+    def _short_notes(notes, max_lines=10, max_chars=600):
+        lines = [l.rstrip() for l in (notes or "").splitlines() if l.strip()]
+        lines = [l for l in lines if not l.lower().startswith("**full changelog")]
+        text = "\n".join(lines[:max_lines])
+        if len(text) > max_chars:
+            text = text[:max_chars].rsplit(" ", 1)[0] + " …"
+        elif len(lines) > max_lines:
+            text += "\n…"
+        return text
+
+    def _download_update(self, info):
+        if not updater.program_dir_writable():
+            folder = os.path.dirname(updater.exe_path())
+            if messagebox.askyesno("Update",
+                                   f"In den Programmordner\n{folder}\ndarf {APP_NAME} nicht schreiben, "
+                                   "deshalb kann es sich nicht selbst aktualisieren.\n\n"
+                                   "Die Release-Seite im Browser öffnen, um die neue Version "
+                                   "von Hand herunterzuladen?"):
+                webbrowser.open(info.page)
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Update wird geladen")
+        win.transient(self.root)
+        win.resizable(False, False)
+        tk.Label(win, text=f"{APP_NAME} {info.version} wird heruntergeladen …", font=FONT,
+                 padx=16, pady=12).pack(anchor="w")
+        bar = ttk.Progressbar(win, mode="determinate", length=380, maximum=max(info.size, 1))
+        bar.pack(padx=16)
+        amount = tk.StringVar(value="")
+        tk.Label(win, textvariable=amount, font=FONT_SMALL, fg="#4B5563").pack(anchor="w", padx=16, pady=(4, 0))
+        cancel = threading.Event()
+        cancel_button = tk.Button(win, text="Abbrechen", font=FONT, width=10,
+                                  command=lambda: (cancel.set(), cancel_button.config(state="disabled")))
+        cancel_button.pack(pady=12)
+        win.protocol("WM_DELETE_WINDOW", cancel.set)
+        _place_near(win, self.root)
+        win.grab_set()
+
+        state = {"done": 0, "total": info.size}
+
+        def progress(done, total):
+            state["done"], state["total"] = done, total
+
+        def work():
+            try:
+                state["file"] = updater.download(info, progress, cancel)
+            except updater.UpdateCancelled:
+                pass
+            except updater.UpdateUnavailable as exc:
+                state["error"] = str(exc)
+            except Exception:
+                state["error"] = "Der Download ist fehlgeschlagen. Die installierte Version bleibt unverändert."
+            state["finished"] = True
+
+        def poll():
+            total = state["total"] or 1
+            bar.config(maximum=total, value=state["done"])
+            amount.set(f"{state['done'] / 1e6:.1f} von {total / 1e6:.1f} MB".replace(".", ","))
+            if not state.get("finished"):
+                win.after(150, poll)
+                return
+            win.grab_release()
+            win.destroy()
+            if "error" in state:
+                messagebox.showwarning("Update", state["error"])
+            elif "file" in state:
+                self._ask_replace(info, state["file"])
+
+        threading.Thread(target=work, daemon=True).start()
+        poll()
+
+    def _ask_replace(self, info, new_file):
+        key, _ = ask_choice(
+            self.root, "Update bereit",
+            f"Version {info.version} wurde heruntergeladen und geprüft.\n\n"
+            f"Soll die neue Version die alte Version {VERSION} ersetzen?\n\n"
+            f"• Ersetzen: {APP_NAME} wird geschlossen und die neue Version gestartet. "
+            "Die Einstellungen bleiben erhalten.\n"
+            "• Beide behalten: Die neue Version wird als eigene Datei neben die alte gelegt.",
+            [("replace", "Ersetzen und neu starten"), ("keep", "Beide behalten"), ("cancel", "Abbrechen")])
+        if key == "replace":
+            self._store_settings()
+            try:
+                started = updater.replace_and_restart(new_file)
+            except OSError as exc:
+                updater.discard(new_file)
+                messagebox.showwarning("Update", "Die alte Version konnte nicht ersetzt werden:\n"
+                                       f"{core.friendly_error(exc)}\n\nEs bleibt bei Version {VERSION}.")
+                return
+            if not started:
+                messagebox.showinfo("Update", f"Version {info.version} ist installiert, konnte aber nicht "
+                                    f"automatisch gestartet werden. Bitte {APP_NAME} neu öffnen.")
+            self.root.destroy()
+        elif key == "keep":
+            try:
+                path = updater.save_beside(new_file, info.version)
+            except OSError as exc:
+                updater.discard(new_file)
+                messagebox.showwarning("Update", core.friendly_error(exc))
+                return
+            messagebox.showinfo("Update", f"Die neue Version liegt hier:\n{path}\n\n"
+                                f"Die installierte Version {VERSION} bleibt unverändert.")
+            core.open_folder(os.path.dirname(path))
+        else:
+            updater.discard(new_file)
 
     def show_info(self):
         def status(value, yes="gefunden", no="nicht gefunden"):

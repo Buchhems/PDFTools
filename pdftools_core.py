@@ -120,6 +120,9 @@ DEFAULT_SETTINGS = {
     "icc_profile": "",
     "last_dir": "",
     "geometry": "",
+    "update_check": True,       # beim Start (höchstens einmal am Tag) nach Updates suchen
+    "update_skip": "",          # diese Version nicht mehr automatisch anbieten
+    "update_last_check": "",    # Datum der letzten erfolgreichen Prüfung (JJJJ-MM-TT)
     "settings_version": 3,
 }
 
